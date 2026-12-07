@@ -202,11 +202,12 @@ const seedDefaultForms = async () => {
   await FormDefinition.deleteMany({ slug: { $in: ['create-user', 'user-form', 'vendor-form'] } }).catch(() => {});
 
   let toolForm = await FormDefinition.findOne({ slug: 'tool-form' });
+  const targetToolDesc = 'Configure dynamic fields, tool specifications, and validation rules for creating and editing tools.';
   if (!toolForm) {
     await FormDefinition.create({
-      name: 'Tool & Inspection Form',
+      name: 'Add Tool Form',
       slug: 'tool-form',
-      description: 'Configure customizable tool fields, dynamic validation periods (1 Year, 2 Years, 3 Years), and inspection options.',
+      description: targetToolDesc,
       isActive: true,
       fields: [
         { id: 'description', name: 'description', label: 'Tool Description', type: 'text', placeholder: 'e.g. Tirfor 3.2 Ton', validations: [{ type: 'required', message: 'Description is required' }], order: 0 },
@@ -228,6 +229,15 @@ const seedDefaultForms = async () => {
       ]
     });
   } else {
+    let toolModified = false;
+    if (
+      !toolForm.description ||
+      toolForm.description === 'Dynamic schema for creating and editing tools.' ||
+      toolForm.description === 'Configure customizable tool fields, dynamic validation periods (1 Year, 2 Years, 3 Years), and inspection options.'
+    ) {
+      toolForm.description = targetToolDesc;
+      toolModified = true;
+    }
     let valField = toolForm.fields.find(f => f.name === 'validation' || f.id === 'validation');
     if (!valField) {
       toolForm.fields.push({
@@ -243,13 +253,16 @@ const seedDefaultForms = async () => {
         validations: [{ type: 'required', message: 'Validation period is required' }],
         order: toolForm.fields.length
       });
-      await toolForm.save();
+      toolModified = true;
     } else if (!valField.options || valField.options.length === 0) {
       valField.options = [
         { label: '1 Year', value: '1 Year' },
         { label: '2 Years', value: '2 Years' },
         { label: '3 Years', value: '3 Years' }
       ];
+      toolModified = true;
+    }
+    if (toolModified) {
       await toolForm.save();
     }
   }
@@ -272,11 +285,12 @@ const seedDefaultForms = async () => {
   }
 
   const createStoreForm = await FormDefinition.findOne({ slug: 'create-store' });
+  const targetStoreDesc = 'Configure store details, location information, and required fields for creating new stores.';
   if (!createStoreForm) {
     await FormDefinition.create({
       name: 'Create Store',
       slug: 'create-store',
-      description: 'Form for creating a new store',
+      description: targetStoreDesc,
       isActive: true,
       fields: [
         { id: 'storeName', name: 'storeName', label: 'Store Name', type: 'text', placeholder: 'e.g. Main Yard Store', validations: [{ type: 'required', message: 'Store Name is required' }], order: 0 },
@@ -284,20 +298,27 @@ const seedDefaultForms = async () => {
         { id: 'manager', name: 'manager', label: 'Manager Name', type: 'text', placeholder: 'e.g. John Doe', order: 2 }
       ]
     });
+  } else if (!createStoreForm.description || createStoreForm.description === 'Form for creating a new store') {
+    createStoreForm.description = targetStoreDesc;
+    await createStoreForm.save();
   }
 
   const createProjectForm = await FormDefinition.findOne({ slug: 'create-project' });
+  const targetProjectDesc = 'Configure project details, site information, and required fields for creating new projects.';
   if (!createProjectForm) {
     await FormDefinition.create({
       name: 'Create Project',
       slug: 'create-project',
-      description: 'Form for creating a new project',
+      description: targetProjectDesc,
       isActive: true,
       fields: [
         { id: 'projectName', name: 'projectName', label: 'Project Name', type: 'text', placeholder: 'e.g. Metro Line 4 Construction', validations: [{ type: 'required', message: 'Project Name is required' }], order: 0 },
         { id: 'projectCode', name: 'projectCode', label: 'Project Code', type: 'text', placeholder: 'e.g. PRJ-001', order: 1 }
       ]
     });
+  } else if (!createProjectForm.description || createProjectForm.description === 'Form for creating a new project') {
+    createProjectForm.description = targetProjectDesc;
+    await createProjectForm.save();
   }
 };
 

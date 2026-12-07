@@ -73,7 +73,7 @@ const userSchema = new mongoose.Schema({
     },
     allowedPages: {
         type: [String],
-        default: ["/dashboard", "/projects", "/stores"]
+        default: ["/qr-scanner", "/dashboard", "/projects", "/stores"]
     },
     hasInspectionAccess: {
         type: Boolean,

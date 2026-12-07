@@ -1,0 +1,22 @@
+{
+  "timestamp": "2026-11-17T05:47:12.533Z",
+  "now": "2026-11-17T05:47:12.529Z",
+  "in48Hours": "2026-11-19T05:47:12.529Z",
+  "actorRole": "User",
+  "actorId": "6ac386f114a5fd8792e67bfe",
+  "guests": [
+    {
+      "_id": "6aead39ef34cead949b7b6ec",
+      "name": "billa",
+      "status": "Active",
+      "expiresAt": "2026-11-17T18:29:59.999Z",
+      "notificationStatus": "Confirmed",
+      "createdBy": {
+        "_id": "6ae850601d35c95ae9742d76",
+        "name": "Chandru Ravichandran",
+        "email": "chandruravichandran1536@gmail.com",
+        "role": "Admin"
+      }
+    }
+  ]
+}

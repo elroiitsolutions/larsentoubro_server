@@ -906,4 +906,20 @@ export const inspectTools = async (req, res, next) => {
     }
 };
 
+/**
+ * [SHARED] getExpiringToolNotifications - Fetch expired tools and tools expiring within 3 months
+ */
+export const getExpiringToolNotifications = async (req, res, next) => {
+    try {
+        const data = await toolService.getExpiringToolNotifications(req.user);
+        return res.status(200).json({
+            success: true,
+            data
+        });
+    } catch (error) {
+        next(error);
+    }
+};
+
+
 

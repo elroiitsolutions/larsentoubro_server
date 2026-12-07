@@ -72,7 +72,7 @@ const generateUserToken = (user) => {
             stores: user.stores
         },
         env.JWT_SECRET,
-        { expiresIn: '7d' }
+        { expiresIn: '30d' }
     );
 };
 
@@ -314,7 +314,9 @@ const getCurrentUser = async (req, res, next) => {
                         vendorCode: vendor.vendorCode,
                         contactPerson: vendor.contactPerson,
                         gstNumber: vendor.gstNumber,
-                        allowedPages: vendor.allowedPages || ['/projects', '/stores', '/tools'],
+                        allowedPages: vendor.allowedPages && vendor.allowedPages.length > 0
+                            ? (vendor.allowedPages.includes('/qr-scanner') ? vendor.allowedPages : ['/qr-scanner', ...vendor.allowedPages])
+                            : ['/qr-scanner', '/projects', '/stores', '/tools'],
                         projects: vendor.projects || [],
                         stores: vendor.stores || []
                     }

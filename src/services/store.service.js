@@ -2,6 +2,7 @@ import { Store } from '../models/store.model.js';
 import { Tool } from '../models/tool.model.js';
 import { Project } from '../models/project.model.js';
 import { FormDefinition } from '../models/formDefinition.model.js';
+import { User } from '../models/user.model.js';
 
 /**
  * [SHARED] Store Service
@@ -66,7 +67,11 @@ const createStore = async (storeData) => {
 };
 
 const getStores = async (projectId, assignedStoreIds = null, assignedToolIds = null) => {
-    const query = {};
+    const query = {
+        name: { $not: { $regex: /^testing$/i } },
+        isDeleted: { $ne: true },
+        status: { $ne: 'Deleted' }
+    };
     if (projectId) {
         query.project = projectId;
     }
@@ -75,8 +80,16 @@ const getStores = async (projectId, assignedStoreIds = null, assignedToolIds = n
     }
     const stores = await Store.find(query).populate('project', 'name').sort({ createdAt: -1 });
     
+    // Filter out stores whose populated project is missing if they had a project assigned
+    const activeStores = stores.filter(s => {
+        if (s.project && typeof s.project === 'object' && !s.project.name) {
+            return false;
+        }
+        return true;
+    });
+
     const storeObjects = await Promise.all(
-        stores.map(async (store) => {
+        activeStores.map(async (store) => {
             const obj = store.toObject();
             if (obj.project && typeof obj.project === 'object') {
                 obj.projectId = obj.project._id;
@@ -147,7 +160,14 @@ const updateStore = async (id, updateData) => {
 };
 
 const deleteStore = async (id) => {
-    return await Store.findByIdAndDelete(id);
+    const deleted = await Store.findByIdAndDelete(id);
+    if (deleted) {
+        await User.updateMany(
+            { stores: id },
+            { $pull: { stores: id } }
+        );
+    }
+    return deleted;
 };
 
 export const storeService = {
