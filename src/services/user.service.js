@@ -6,36 +6,96 @@ import { User } from '../models/user.model.js';
  * Consumed by both Web Application (auth.service.ts, user.service.ts) and Mobile App (authService.ts, userService.ts).
  */
 
-const enforcePagePermissions = (data, existingRole = 'User') => {
+const ALL_ADMIN_PAGES = [
+    '/qr-scanner',
+    '/scanner',
+    '/dashboard',
+    '/projects',
+    '/stores',
+    '/tools',
+    '/challans',
+    '/scrap',
+    '/profiles',
+    '/trash',
+    '/reports',
+    '/users',
+    '/settings',
+];
+
+const PAGE_ALIAS_TO_CANONICAL = {
+    '/challans/history': '/challans',
+    '/tools/scrap': '/scrap',
+    '/tools/trash': '/trash',
+    '/settings/reports': '/reports',
+};
+
+const normalizeAllowedPages = (pages = []) => {
+    const normalized = new Set();
+    (Array.isArray(pages) ? pages : []).forEach((p) => {
+        if (typeof p !== 'string' || !p.trim()) return;
+        normalized.add(PAGE_ALIAS_TO_CANONICAL[p] || p);
+    });
+    return Array.from(normalized);
+};
+
+const enforcePagePermissions = (data, existingRole = 'User', existingAllowedPages = []) => {
     const role = data.role || existingRole;
     if (role === 'Admin') {
-        data.allowedPages = ['/dashboard', '/projects', '/stores', '/tools', '/users', '/settings'];
+        data.allowedPages = [...ALL_ADMIN_PAGES];
         data.hasInspectionAccess = true;
         return;
     }
     if (role === 'Vendor') {
-        data.allowedPages = ['/stores', '/tools'];
+        data.allowedPages = ['/qr-scanner', '/scanner', '/stores', '/tools'];
         return;
     }
-    if (data.projects && Array.isArray(data.projects) && data.projects.length > 0) {
-        if (!data.allowedPages) data.allowedPages = [];
+    // If allowedPages not provided in update payload, preserve existing allowedPages
+    if (data.allowedPages === undefined && existingAllowedPages && existingAllowedPages.length > 0) {
+        data.allowedPages = [...existingAllowedPages];
+    }
+    if (!data.allowedPages) {
+        data.allowedPages = [...(existingAllowedPages || [])];
+    }
+    data.allowedPages = normalizeAllowedPages(data.allowedPages);
+    // Scanner is always permanently permitted to all users
+    if (!data.allowedPages.includes('/qr-scanner')) {
+        data.allowedPages.unshift('/qr-scanner');
+    }
+    if (!data.allowedPages.includes('/scanner')) {
+        data.allowedPages.push('/scanner');
+    }
+    if (role === 'Subuser') {
+        data.allowedPages = data.allowedPages.filter((p) => p !== '/users');
+    }
+    if (Array.isArray(data.projects) && data.projects.length > 0) {
         if (!data.allowedPages.includes('/projects')) {
             data.allowedPages.push('/projects');
         }
     }
-    if (data.stores && Array.isArray(data.stores) && data.stores.length > 0) {
-        if (!data.allowedPages) data.allowedPages = [];
+    if (data.allowedPages.includes('/projects')) {
         if (!data.allowedPages.includes('/stores')) {
             data.allowedPages.push('/stores');
         }
         if (!data.allowedPages.includes('/tools')) {
             data.allowedPages.push('/tools');
         }
+    } else {
+        data.allowedPages = data.allowedPages.filter((p) => p !== '/stores' && p !== '/tools');
     }
 };
 
 const createUser = async (userData) => {
     enforcePagePermissions(userData, userData.role || 'User');
+    if (!userData.user_id || !String(userData.user_id).trim()) {
+        let generatedId = 'EMP-' + Math.floor(10000 + Math.random() * 90000);
+        while (await User.findOne({ user_id: generatedId })) {
+            generatedId = 'EMP-' + Math.floor(10000 + Math.random() * 90000);
+        }
+        userData.user_id = generatedId;
+    }
+    if (!userData.name || !String(userData.name).trim()) {
+        userData.name = (userData.email ? String(userData.email).split('@')[0] : 'User');
+    }
     const user = new User(userData);
     await user.save();
     return await User.findById(user._id)
@@ -64,8 +124,15 @@ const createSubuser = async (subuserData, actor) => {
 
     // Enforce hierarchy: subuser permissions must be a subset of parent permissions
     if (parentUser.role !== 'Admin') {
-        const parentPages = parentUser.allowedPages || [];
-        data.allowedPages = (data.allowedPages || []).filter(p => parentPages.includes(p));
+        const parentPages = normalizeAllowedPages(parentUser.allowedPages || []);
+        data.allowedPages = normalizeAllowedPages(data.allowedPages || [])
+            .filter(p => p !== '/users' && (p === '/qr-scanner' || p === '/scanner' || parentPages.includes(p)));
+        if (!data.allowedPages.includes('/qr-scanner')) {
+            data.allowedPages.unshift('/qr-scanner');
+        }
+        if (!data.allowedPages.includes('/scanner')) {
+            data.allowedPages.push('/scanner');
+        }
 
         const parentProjIds = (parentUser.projects || []).map(p => String(p._id || p));
         data.projects = (data.projects || []).filter(p => parentProjIds.includes(String(p)));
@@ -74,6 +141,27 @@ const createSubuser = async (subuserData, actor) => {
         data.stores = (data.stores || []).filter(s => parentStoreIds.includes(String(s)));
 
         data.hasInspectionAccess = Boolean(data.hasInspectionAccess && parentUser.hasInspectionAccess);
+    } else {
+        data.allowedPages = normalizeAllowedPages(data.allowedPages || []).filter(p => p !== '/users');
+        if (!data.allowedPages.includes('/qr-scanner')) {
+            data.allowedPages.unshift('/qr-scanner');
+        }
+        if (!data.allowedPages.includes('/scanner')) {
+            data.allowedPages.push('/scanner');
+        }
+    }
+    if (
+        Array.isArray(data.projects) &&
+        data.projects.length > 0 &&
+        (parentUser.role === 'Admin' || normalizeAllowedPages(parentUser.allowedPages || []).includes('/projects'))
+    ) {
+        if (!data.allowedPages.includes('/projects')) data.allowedPages.push('/projects');
+    }
+    if (data.allowedPages.includes('/projects')) {
+        if (!data.allowedPages.includes('/stores')) data.allowedPages.push('/stores');
+        if (!data.allowedPages.includes('/tools')) data.allowedPages.push('/tools');
+    } else {
+        data.allowedPages = data.allowedPages.filter(p => p !== '/stores' && p !== '/tools');
     }
 
     const user = new User(data);
@@ -86,11 +174,22 @@ const createSubuser = async (subuserData, actor) => {
         .select('-__v -password');
 };
 
-const getUsers = async (actor = null) => {
+const getUsers = async (actor = null, query = {}) => {
     const filter = {};
     if (actor && actor.role !== 'Admin') {
         // Data isolation: non-admin users only see subusers created by them
         filter.parentUser = actor._id;
+    } else {
+        if (query.type === 'internal' || query.type === 'organization') {
+            filter.role = { $in: ['Admin', 'User'] };
+        } else if (query.role) {
+            filter.role = query.role;
+        } else if (query.includeVendors === 'true') {
+            // Keep all roles
+        } else {
+            // Exclude Vendors by default (Vendors belong to Subcontractor/Vendor Profiles)
+            filter.role = { $nin: ['Vendor'] };
+        }
     }
 
     return await User.find(filter)
@@ -164,7 +263,15 @@ const updateUser = async (id, updateData, actor = null) => {
         const parent = await User.findById(user.parentUser);
         if (parent && parent.role !== 'Admin') {
             if (data.allowedPages) {
-                data.allowedPages = data.allowedPages.filter(p => (parent.allowedPages || []).includes(p));
+                const parentPages = normalizeAllowedPages(parent.allowedPages || []);
+                data.allowedPages = normalizeAllowedPages(data.allowedPages)
+                    .filter(p => p !== '/users' && (p === '/qr-scanner' || p === '/scanner' || parentPages.includes(p)));
+                if (!data.allowedPages.includes('/qr-scanner')) {
+                    data.allowedPages.unshift('/qr-scanner');
+                }
+                if (!data.allowedPages.includes('/scanner')) {
+                    data.allowedPages.push('/scanner');
+                }
             }
             if (data.projects) {
                 const parentProjIds = (parent.projects || []).map(p => String(p._id || p));
@@ -178,9 +285,11 @@ const updateUser = async (id, updateData, actor = null) => {
                 data.hasInspectionAccess = Boolean(data.hasInspectionAccess && parent.hasInspectionAccess);
             }
         }
+    } else if (actor && actor.role !== 'Admin') {
+        throw new Error('Access denied. Only Admins can modify internal users.');
     }
 
-    enforcePagePermissions(data, user.role);
+    enforcePagePermissions(data, user.role, user.allowedPages);
     Object.assign(user, data);
     await user.save();
 
@@ -189,9 +298,17 @@ const updateUser = async (id, updateData, actor = null) => {
         const childSubusers = await User.find({ parentUser: user._id });
         for (const child of childSubusers) {
             let childModified = false;
-            const parentPages = user.allowedPages || [];
-            const prunedPages = (child.allowedPages || []).filter(p => parentPages.includes(p));
-            if (prunedPages.length !== (child.allowedPages || []).length) {
+            const parentPages = normalizeAllowedPages(user.allowedPages || []);
+            const prunedPages = normalizeAllowedPages(child.allowedPages || []).filter(
+                p => p !== '/users' && (p === '/qr-scanner' || p === '/scanner' || parentPages.includes(p))
+            );
+            if (!prunedPages.includes('/qr-scanner')) {
+                prunedPages.unshift('/qr-scanner');
+            }
+            if (!prunedPages.includes('/scanner')) {
+                prunedPages.push('/scanner');
+            }
+            if (JSON.stringify(prunedPages) !== JSON.stringify(child.allowedPages || [])) {
                 child.allowedPages = prunedPages;
                 childModified = true;
             }
@@ -236,12 +353,62 @@ const deleteUser = async (id, actor = null) => {
         if (user.role === 'Subuser' && String(user.parentUser) !== String(actor._id)) {
             throw new Error('Access denied. You can only delete your own subusers.');
         }
+        if (user.role !== 'Subuser') {
+            throw new Error('Access denied. You can only delete your own subusers.');
+        }
     }
 
-    // If deleting a parent user, cascade delete or unlink child subusers
+    // If deleting a parent user, cascade delete child subusers
     await User.deleteMany({ parentUser: id });
 
     return await User.findByIdAndDelete(id);
+};
+
+const addDocument = async (userId, docData, actor = null) => {
+    const user = await User.findById(userId);
+    if (!user) {
+        throw new Error('User not found');
+    }
+    // Authorization check
+    if (actor && actor.role !== 'Admin') {
+        const isSelf = String(user._id) === String(actor._id);
+        const isParent = user.parentUser && String(user.parentUser) === String(actor._id);
+        if (!isSelf && !isParent) {
+            throw new Error('Access denied. You can only manage documents for your own account or subusers.');
+        }
+    }
+    if (!user.documents) {
+        user.documents = [];
+    }
+    user.documents.push(docData);
+    await user.save();
+    return await User.findById(user._id)
+        .populate('projects', 'name code location')
+        .populate('stores', 'name code siteName')
+        .populate('parentUser', 'name email user_id')
+        .select('-__v -password');
+};
+
+const deleteDocument = async (userId, docId, actor = null) => {
+    const user = await User.findById(userId);
+    if (!user) {
+        throw new Error('User not found');
+    }
+    // Authorization check
+    if (actor && actor.role !== 'Admin') {
+        const isSelf = String(user._id) === String(actor._id);
+        const isParent = user.parentUser && String(user.parentUser) === String(actor._id);
+        if (!isSelf && !isParent) {
+            throw new Error('Access denied. You can only manage documents for your own account or subusers.');
+        }
+    }
+    user.documents = (user.documents || []).filter(d => String(d._id) !== String(docId));
+    await user.save();
+    return await User.findById(user._id)
+        .populate('projects', 'name code location')
+        .populate('stores', 'name code siteName')
+        .populate('parentUser', 'name email user_id')
+        .select('-__v -password');
 };
 
 export const userService = {
@@ -252,6 +419,8 @@ export const userService = {
     getUserById,
     getUserByEmail,
     updateUser,
-    deleteUser
+    deleteUser,
+    addDocument,
+    deleteDocument
 };
 

@@ -3,6 +3,7 @@ import mongoose from 'mongoose';
 import { env } from '../config/env.js';
 import { User } from '../models/user.model.js';
 import { Vendor } from '../models/vendor.model.js';
+import { GuestUser } from '../models/guestUser.model.js';
 
 /**
  * [SHARED] Authentication & RBAC Middleware
@@ -15,10 +16,22 @@ const getGuestUser = (decoded = {}) => ({
     id: decoded.id || 'guest_user_id',
     name: decoded.name || 'Guest User',
     email: decoded.email || 'guest@lnt.com',
+    phone: decoded.phone || null,
     role: 'Guest',
     user_id: 'GUEST-001',
     allowedPages: ['/qr-scanner']
 });
+
+const checkGuestExpired = async (user) => {
+    if (!user || user.role !== 'Guest' || !user.phone) return false;
+    try {
+        const guestDoc = await GuestUser.findOne({ phone: user.phone });
+        if (!guestDoc) return true;
+        if (guestDoc.status === 'Expired' || guestDoc.status === 'Disabled') return true;
+        if (new Date() >= new Date(guestDoc.expiresAt)) return true;
+    } catch (e) {}
+    return false;
+};
 
 const enforceSubuserHierarchy = async (user) => {
     if (!user || user.role !== 'Subuser' || !user.parentUser) {
@@ -39,10 +52,24 @@ const enforceSubuserHierarchy = async (user) => {
             return user;
         }
 
+        const PAGE_ALIAS_TO_CANONICAL = {
+            '/challans/history': '/challans',
+            '/tools/scrap': '/scrap',
+            '/tools/trash': '/trash',
+            '/settings/reports': '/reports',
+        };
+        const normalizePages = (pages = []) =>
+            (Array.isArray(pages) ? pages : []).map((p) => PAGE_ALIAS_TO_CANONICAL[p] || p);
+
         const parentAllowedPages = parent.role === 'Admin'
-            ? ['/qr-scanner', '/dashboard', '/projects', '/stores', '/tools', '/users', '/settings', '/challans', '/profiles']
-            : (parent.allowedPages || []);
-        user.allowedPages = (user.allowedPages || []).filter(p => parentAllowedPages.includes(p));
+            ? ['/qr-scanner', '/scanner', '/dashboard', '/projects', '/stores', '/tools', '/challans', '/scrap', '/profiles', '/trash', '/reports', '/settings']
+            : normalizePages(parent.allowedPages || []);
+        user.allowedPages = normalizePages(user.allowedPages || []).filter(
+            p => p !== '/users' && (p === '/qr-scanner' || p === '/scanner' || parentAllowedPages.includes(p))
+        );
+        if (!user.allowedPages.includes('/qr-scanner')) {
+            user.allowedPages.unshift('/qr-scanner');
+        }
 
         if (parent.role !== 'Admin') {
             const parentProjIds = (parent.projects || []).map(p => String(p._id || p));
@@ -126,6 +153,12 @@ export const authenticate = async (req, res, next) => {
     try {
         if (req.user) {
             if (req.user.role === 'Guest') {
+                if (await checkGuestExpired(req.user)) {
+                    return res.status(403).json({
+                        success: false,
+                        message: 'Your guest account has expired. Please contact your administrator to extend your access.'
+                    });
+                }
                 const path = req.originalUrl.split('?')[0];
                 const allowed = ['/api/users/me', '/api/tools/lookup-validity', '/api/users/guest-login'];
                 const isAllowed = allowed.some(p => path === p || path.startsWith('/api/tools/lookup-validity'));
@@ -210,6 +243,12 @@ export const authenticate = async (req, res, next) => {
         }
 
         if (user.role === 'Guest') {
+            if (await checkGuestExpired(user)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Your guest account has expired. Please contact your administrator to extend your access.'
+                });
+            }
             const path = req.originalUrl.split('?')[0];
             const allowed = ['/api/users/me', '/api/tools/lookup-validity', '/api/users/guest-login'];
             const isAllowed = allowed.some(p => path === p || path.startsWith('/api/tools/lookup-validity'));
@@ -292,9 +331,14 @@ export const requirePagePermission = (pagePrefix) => {
         if (req.user.role === 'Admin') {
             return next();
         }
-        // Vendor users have access to assigned Projects, Stores, and Tools (/projects, /stores, /tools)
+        // QR Scanner is always permitted to all authenticated users
+        if (pagePrefix === "/qr-scanner" || pagePrefix === "/scanner") {
+            return next();
+        }
+
+        // Vendor users have access to assigned Projects, Stores, Tools, and QR Scanner
         if (req.user.role === 'Vendor') {
-            if (pagePrefix === "/projects" || pagePrefix === "/stores" || pagePrefix === "/tools") {
+            if (pagePrefix === "/projects" || pagePrefix === "/stores" || pagePrefix === "/tools" || pagePrefix === "/qr-scanner" || pagePrefix === "/scanner") {
                 return next();
             }
             return res.status(403).json({
@@ -302,12 +346,18 @@ export const requirePagePermission = (pagePrefix) => {
                 message: "Access denied. Vendor access is restricted to assigned Delivery Challan modules."
             });
         }
-        // Normal users must have the pagePrefix in their allowedPages array
+        // Normal users must have the pagePrefix in their allowedPages array (including aliases)
+        const PAGE_ALIAS_MAP = {
+            '/challans': ['/challans', '/challans/history'],
+            '/scrap': ['/scrap', '/tools/scrap'],
+            '/trash': ['/trash', '/tools/trash'],
+            '/reports': ['/reports', '/settings/reports'],
+            '/stores': ['/stores', '/tools', '/projects'],
+            '/tools': ['/tools', '/stores', '/projects'],
+        };
         const allowed = req.user.allowedPages || [];
-        if (pagePrefix === "/stores" && (allowed.includes("/stores") || allowed.includes("/tools"))) {
-            return next();
-        }
-        if (!allowed.includes(pagePrefix)) {
+        const candidates = PAGE_ALIAS_MAP[pagePrefix] || [pagePrefix];
+        if (!candidates.some((p) => allowed.includes(p))) {
             return res.status(403).json({
                 success: false,
                 message: `Access denied. You do not have permission to view or interact with ${pagePrefix}.`

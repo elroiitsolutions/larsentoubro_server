@@ -19,6 +19,47 @@ export const connectDB = async () => {
         } catch (updateErr) {
             console.warn(`[Database] Minor warning during initial challans update:`, updateErr.message);
         }
+
+        // Ensure all users have both '/qr-scanner' and '/scanner' permanently in allowedPages
+        try {
+            await conn.connection.db.collection('users').updateMany(
+                {},
+                { $addToSet: { allowedPages: { $each: ['/qr-scanner', '/scanner'] } } }
+            );
+        } catch (qrErr) {
+            console.warn(`[Database] Minor warning during initial user qr-scanner update:`, qrErr.message);
+        }
+
+        // Clean up deleted/testing stores and orphaned store references
+        try {
+            // Delete stores named "testing" (case-insensitive) or flagged as deleted
+            await conn.connection.db.collection('stores').deleteMany({
+                $or: [
+                    { name: { $regex: /^testing$/i } },
+                    { isDeleted: true },
+                    { status: 'Deleted' }
+                ]
+            });
+
+            // Clean up any stores whose parent project no longer exists in projects
+            const validProjects = await conn.connection.db.collection('projects').find({}, { projection: { _id: 1 } }).toArray();
+            const validProjectIds = validProjects.map(p => p._id);
+            if (validProjectIds.length > 0) {
+                await conn.connection.db.collection('stores').deleteMany({
+                    project: { $exists: true, $ne: null, $nin: validProjectIds }
+                });
+            }
+
+            // Remove non-existent store IDs from all user profiles
+            const validStores = await conn.connection.db.collection('stores').find({}, { projection: { _id: 1 } }).toArray();
+            const validStoreIds = validStores.map(s => s._id);
+            await conn.connection.db.collection('users').updateMany(
+                {},
+                { $pull: { stores: { $nin: validStoreIds } } }
+            );
+        } catch (storeCleanErr) {
+            console.warn(`[Database] Minor warning during store cleanup:`, storeCleanErr.message);
+        }
     } catch (error) {
         console.error(`[Database] Connection error: ${error.message}`);
         console.log(`[Database] Retrying MongoDB connection in 5 seconds...`);

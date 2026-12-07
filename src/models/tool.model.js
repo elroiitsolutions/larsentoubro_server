@@ -112,6 +112,8 @@ toolSchema.index({ currentSite: 1, isDeleted: 1, isScrapped: 1, isPrinted: 1 });
 toolSchema.index({ currentSite: 1, isDeleted: 1, isScrapped: 1, toolType: 1 });
 toolSchema.index({ toolCode: 1 });
 toolSchema.index({ currentSite: 1, toolId: 1 });
+toolSchema.index({ isDeleted: 1, isScrapped: 1, nextInspectionDueDate: 1 });
+toolSchema.index({ isDeleted: 1, isScrapped: 1, status: 1 });
 
 // Pre-save hook to generate toolId if it doesn't exist and ensure numeric serialNumber is set
 toolSchema.pre('save', async function (next) {

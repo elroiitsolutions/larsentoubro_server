@@ -1,4 +1,5 @@
 import { Profile } from '../models/profile.model.js';
+import { FormDefinition } from '../models/formDefinition.model.js';
 import mongoose from 'mongoose';
 
 /**
@@ -92,9 +93,181 @@ export const generateProfileCode = async (profileType) => {
     return `${prefix}-${String(count + 1).padStart(4, '0')}`;
 };
 
+export const validateIndianMobile = (rawMobile, fieldName = 'Phone Number') => {
+    const val = (rawMobile || '').trim();
+    if (!val) {
+        return { isValid: false, error: `${fieldName} is required.` };
+    }
+    if (/\D/.test(val)) {
+        return {
+            isValid: false,
+            error: `${fieldName} must contain only 10 numbers without spaces, letters, or country code (+91).`
+        };
+    }
+    if (val.length !== 10) {
+        return {
+            isValid: false,
+            error: `${fieldName} must be exactly 10 digits without country code.`
+        };
+    }
+    if (!/^[6-9]/.test(val)) {
+        return {
+            isValid: false,
+            error: `${fieldName} must be a valid Indian mobile number starting with 6, 7, 8, or 9.`
+        };
+    }
+    return { isValid: true };
+};
+
+export const validateEmailAddress = (rawEmail, fieldName = 'Email Address') => {
+    const email = (rawEmail || '').trim().toLowerCase();
+    if (!email) {
+        return { isValid: false, error: `${fieldName} is required.` };
+    }
+    const emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/i;
+    if (!email.includes('@') || !email.includes('.') || !emailRegex.test(email)) {
+        return {
+            isValid: false,
+            error: `Invalid ${fieldName} format. Must contain "@" and "." (e.g. name@domain.com).`
+        };
+    }
+    return { isValid: true };
+};
+
+const validateProfileAgainstSchema = async (profileType, data) => {
+    const slug = profileType === 'Subcontractor'
+        ? 'subcontractor-form'
+        : profileType === 'ScrapDealer'
+        ? 'scrap-dealer-form'
+        : 'supplier-form';
+
+    const formDef = await FormDefinition.findOne({ slug, isActive: true });
+    if (!formDef || !Array.isArray(formDef.fields)) return;
+
+    for (const field of formDef.fields) {
+        const isReq = Boolean(
+            field.required ||
+            (Array.isArray(field.validations) && field.validations.some(v => v.type === 'required'))
+        );
+
+        let val = data[field.name];
+        if (val === undefined || val === null || String(val).trim() === '') {
+            if (field.name === 'contactEmail' || field.name === 'email') {
+                val = data.contactEmail || data.email || (data.keyPersonnel && data.keyPersonnel[0]?.email);
+            } else if (field.name === 'contactPhone' || field.name === 'phone') {
+                val = data.contactPhone || data.phone || (data.keyPersonnel && data.keyPersonnel[0]?.phone);
+            } else if (field.name === 'contactPerson') {
+                val = data.contactPerson || (data.keyPersonnel && data.keyPersonnel[0]?.name);
+            } else if (field.name === 'contactDesignation' || field.name === 'designation') {
+                val = data.contactDesignation || (data.keyPersonnel && data.keyPersonnel[0]?.designation);
+            } else if (field.name === 'alternatePhone') {
+                val = data.alternatePhone || (data.keyPersonnel && data.keyPersonnel[0]?.alternatePhone);
+            } else if (data.customFields) {
+                if (typeof data.customFields.get === 'function') {
+                    val = data.customFields.get(field.name) || data.customFields.get(field.id);
+                } else {
+                    val = data.customFields[field.name] || data.customFields[field.id];
+                }
+            }
+        }
+
+        if (isReq && (val === undefined || val === null || String(val).trim() === '')) {
+            const msg = (field.validations && field.validations.find(v => v.type === 'required')?.message)
+                || `${field.label || field.name} is required`;
+            const err = new Error(msg);
+            err.status = 400;
+            throw err;
+        }
+
+        // Validate Indian mobile phone format (10 digits, starts with 6-9, no country code)
+        const fieldNameLower = String(field.name || '').toLowerCase();
+        if (fieldNameLower.includes('phone') || field.type === 'phone') {
+            if (val && String(val).trim()) {
+                const check = validateIndianMobile(String(val).trim(), field.label || field.name);
+                if (!check.isValid) {
+                    const err = new Error(check.error);
+                    err.status = 400;
+                    throw err;
+                }
+            }
+        }
+
+        // Validate Email format (@ and . check)
+        if (fieldNameLower.includes('email') || field.type === 'email') {
+            if (val && String(val).trim()) {
+                const check = validateEmailAddress(String(val).trim(), field.label || field.name);
+                if (!check.isValid) {
+                    const err = new Error(check.error);
+                    err.status = 400;
+                    throw err;
+                }
+            }
+        }
+    }
+};
+
 export const createProfile = async (data, user = {}) => {
     if (!data.profileType || !['Subcontractor', 'ScrapDealer', 'Supplier'].includes(data.profileType)) {
         throw new Error('Valid profileType (Subcontractor, ScrapDealer, Supplier) is required');
+    }
+
+    // Validate all required fields configured in the Form Definition (standard + custom fields)
+    await validateProfileAgainstSchema(data.profileType, data);
+
+    // Validate phone & email format
+    if (data.contactPhone && String(data.contactPhone).trim()) {
+        const check = validateIndianMobile(String(data.contactPhone).trim(), 'Primary Phone Number');
+        if (!check.isValid) {
+            const err = new Error(check.error);
+            err.status = 400;
+            throw err;
+        }
+    }
+    if (data.alternatePhone && String(data.alternatePhone).trim()) {
+        const check = validateIndianMobile(String(data.alternatePhone).trim(), 'Alternate Phone Number');
+        if (!check.isValid) {
+            const err = new Error(check.error);
+            err.status = 400;
+            throw err;
+        }
+    }
+    if (data.contactEmail && String(data.contactEmail).trim()) {
+        const check = validateEmailAddress(String(data.contactEmail).trim(), 'Email Address');
+        if (!check.isValid) {
+            const err = new Error(check.error);
+            err.status = 400;
+            throw err;
+        }
+    }
+    if (Array.isArray(data.keyPersonnel)) {
+        for (let i = 0; i < data.keyPersonnel.length; i++) {
+            const kp = data.keyPersonnel[i];
+            const prefix = data.keyPersonnel.length > 1 ? `Key Personnel #${i + 1} ` : '';
+            if (kp.phone && String(kp.phone).trim()) {
+                const check = validateIndianMobile(String(kp.phone).trim(), `${prefix}Phone Number`);
+                if (!check.isValid) {
+                    const err = new Error(check.error);
+                    err.status = 400;
+                    throw err;
+                }
+            }
+            if (kp.alternatePhone && String(kp.alternatePhone).trim()) {
+                const check = validateIndianMobile(String(kp.alternatePhone).trim(), `${prefix}Alternate Phone Number`);
+                if (!check.isValid) {
+                    const err = new Error(check.error);
+                    err.status = 400;
+                    throw err;
+                }
+            }
+            if (kp.email && String(kp.email).trim()) {
+                const check = validateEmailAddress(String(kp.email).trim(), `${prefix}Email Address`);
+                if (!check.isValid) {
+                    const err = new Error(check.error);
+                    err.status = 400;
+                    throw err;
+                }
+            }
+        }
     }
 
     let code = data.code ? data.code.trim().toUpperCase() : '';
@@ -135,11 +308,12 @@ export const updateProfile = async (id, data, user = null) => {
     // Prevent modification of profileType or password fields
     delete data.password;
 
+    const existing = await Profile.findById(id).lean();
+    if (!existing) {
+        throw new Error('Profile not found');
+    }
+
     if (user && user.role !== 'Admin') {
-        const existing = await Profile.findById(id).lean();
-        if (!existing) {
-            throw new Error('Profile not found');
-        }
         const isSelfCreated = existing.createdBy && (
             (existing.createdBy._id && existing.createdBy._id.toString() === user._id?.toString()) ||
             (existing.createdBy.email && user.email && existing.createdBy.email.toLowerCase() === user.email.toLowerCase()) ||
@@ -148,6 +322,66 @@ export const updateProfile = async (id, data, user = null) => {
         );
         if (!isSelfCreated) {
             throw new Error('Unauthorized to modify this profile');
+        }
+    }
+
+    // Validate updated data against dynamic form schema
+    const profileType = existing.profileType || data.profileType;
+    await validateProfileAgainstSchema(profileType, { ...existing, ...data });
+
+    // Validate phone & email format
+    if (data.contactPhone && String(data.contactPhone).trim()) {
+        const check = validateIndianMobile(String(data.contactPhone).trim(), 'Primary Phone Number');
+        if (!check.isValid) {
+            const err = new Error(check.error);
+            err.status = 400;
+            throw err;
+        }
+    }
+    if (data.alternatePhone && String(data.alternatePhone).trim()) {
+        const check = validateIndianMobile(String(data.alternatePhone).trim(), 'Alternate Phone Number');
+        if (!check.isValid) {
+            const err = new Error(check.error);
+            err.status = 400;
+            throw err;
+        }
+    }
+    if (data.contactEmail && String(data.contactEmail).trim()) {
+        const check = validateEmailAddress(String(data.contactEmail).trim(), 'Email Address');
+        if (!check.isValid) {
+            const err = new Error(check.error);
+            err.status = 400;
+            throw err;
+        }
+    }
+    if (Array.isArray(data.keyPersonnel)) {
+        for (let i = 0; i < data.keyPersonnel.length; i++) {
+            const kp = data.keyPersonnel[i];
+            const prefix = data.keyPersonnel.length > 1 ? `Key Personnel #${i + 1} ` : '';
+            if (kp.phone && String(kp.phone).trim()) {
+                const check = validateIndianMobile(String(kp.phone).trim(), `${prefix}Phone Number`);
+                if (!check.isValid) {
+                    const err = new Error(check.error);
+                    err.status = 400;
+                    throw err;
+                }
+            }
+            if (kp.alternatePhone && String(kp.alternatePhone).trim()) {
+                const check = validateIndianMobile(String(kp.alternatePhone).trim(), `${prefix}Alternate Phone Number`);
+                if (!check.isValid) {
+                    const err = new Error(check.error);
+                    err.status = 400;
+                    throw err;
+                }
+            }
+            if (kp.email && String(kp.email).trim()) {
+                const check = validateEmailAddress(String(kp.email).trim(), `${prefix}Email Address`);
+                if (!check.isValid) {
+                    const err = new Error(check.error);
+                    err.status = 400;
+                    throw err;
+                }
+            }
         }
     }
 

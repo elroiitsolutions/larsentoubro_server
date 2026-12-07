@@ -3,7 +3,10 @@ import mongoose from 'mongoose';
 import { Tool } from '../models/tool.model.js';
 import { Counter } from '../models/counter.model.js';
 import ToolAuditLog from '../models/toolAuditLog.model.js';
+import { ToolMovement } from '../models/toolMovement.model.js';
+import { MissingTool } from '../models/missingTool.model.js';
 import ToolIdGenerator from '../utils/tool-id.js';
+import { getVendorAssignedScope } from '../utils/vendorScope.js';
 import * as XLSX from 'xlsx';
 
 /**
@@ -57,6 +60,28 @@ const buildTokenCondition = (tok) => {
     if (!cleanTok) return [];
     const escaped = cleanTok.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const isNumeric = /^\d+$/.test(cleanTok);
+    const lowerTok = cleanTok.toLowerCase();
+
+    // Exact status keyword matching (Available, Moving, Missing, Repair, Scrap)
+    if (['available', 'moving', 'missing', 'repair', 'scrap'].includes(lowerTok)) {
+        return [{ status: { $regex: `^${escaped}$`, $options: 'i' } }];
+    }
+
+    // Print status keyword matching (Printed, Unprint, Unprinted, Not Printed)
+    if (lowerTok === 'printed') {
+        return [{ isPrinted: true }];
+    } else if (['unprint', 'unprinted', 'not printed'].includes(lowerTok)) {
+        return [{ isPrinted: { $ne: true } }];
+    }
+
+    // Expiry status keyword matching (Already Expired, Expired within 3 Months)
+    if (lowerTok === 'expired' || lowerTok === 'already expired' || lowerTok === 'already_expired') {
+        return [{ nextInspectionDueDate: { $lt: new Date() } }];
+    } else if (['expiring soon', 'expiry soon', 'expiring', 'expires soon', 'soon', 'expired within 3 months', 'expiring within 3 months'].includes(lowerTok)) {
+        const now = new Date();
+        const threeMonthsAhead = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+        return [{ nextInspectionDueDate: { $gte: now, $lte: threeMonthsAhead } }];
+    }
 
     const conds = [];
 
@@ -80,6 +105,7 @@ const buildTokenCondition = (tok) => {
         conds.push({ toolCode: { $regex: `^${escaped}`, $options: 'i' } });
         conds.push({ description: { $regex: escaped, $options: 'i' } });
         conds.push({ toolType: { $regex: escaped, $options: 'i' } });
+        conds.push({ status: { $regex: escaped, $options: 'i' } });
     }
 
     return conds;
@@ -132,11 +158,15 @@ const applyAdvancedFilters = (query, params) => {
         const strStatus = String(params.status).trim();
         if (strStatus.toLowerCase() === 'printed') {
             query.isPrinted = true;
-        } else if (strStatus.toLowerCase() === 'not printed' || strStatus.toLowerCase() === 'unprinted') {
+        } else if (strStatus.toLowerCase() === 'not printed' || strStatus.toLowerCase() === 'unprinted' || strStatus.toLowerCase() === 'unprint') {
             query.isPrinted = { $ne: true };
+        } else if (strStatus.toLowerCase() === 'moving' || strStatus.toLowerCase() === 'in transit') {
+            query.status = { $in: ['Moving', 'In Transit'] };
+        } else if (strStatus.toLowerCase() === 'repair' || strStatus.toLowerCase() === 'under repair' || strStatus.toLowerCase() === 'maintenance') {
+            query.status = { $in: ['Repair', 'Under Repair', 'Damaged/Repair'] };
         } else {
             const escapedStat = strStatus.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            query.status = { $regex: escapedStat, $options: 'i' };
+            query.status = { $regex: `^${escapedStat}$`, $options: 'i' };
         }
     }
 
@@ -145,8 +175,48 @@ const applyAdvancedFilters = (query, params) => {
         const strVal = String(printVal).trim().toLowerCase();
         if (strVal === 'printed' || strVal === 'true') {
             query.isPrinted = true;
-        } else if (strVal === 'not printed' || strVal === 'unprinted' || strVal === 'false') {
+        } else if (strVal === 'not printed' || strVal === 'unprinted' || strVal === 'unprint' || strVal === 'false') {
             query.isPrinted = { $ne: true };
+        }
+    }
+
+    // Expiry / Validity Status filter (Expired, Expiring Soon within 3 months, Valid)
+    const expiryStatus = params.expiryStatus || params.expiryFilter || params.validityStatus;
+    if (expiryStatus && expiryStatus !== 'All' && String(expiryStatus).trim() !== '') {
+        const strVal = String(expiryStatus).trim().toLowerCase();
+        const now = new Date();
+        const threeMonthsAhead = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+
+        if (strVal === 'expired' || strVal === 'already_expired' || strVal === 'already expired') {
+            query.nextInspectionDueDate = { $lt: now };
+        } else if (strVal === 'expiring_soon' || strVal === 'expiry_soon' || strVal === 'expiring' || strVal === 'soon' || strVal === 'expired_within_3_months' || strVal === 'expiring_within_3_months') {
+            query.nextInspectionDueDate = { $gte: now, $lte: threeMonthsAhead };
+        } else if (strVal === 'valid' || strVal === 'valid_tools') {
+            query.nextInspectionDueDate = { $gt: threeMonthsAhead };
+        } else if (strVal === 'all_valid' || strVal === 'not_expired') {
+            query.nextInspectionDueDate = { $gte: now };
+        }
+    }
+
+    // Timeframe / Date Range filter (startDate & endDate on createdAt)
+    if (params.startDate || params.endDate) {
+        const dateCond = {};
+        if (params.startDate) {
+            const start = new Date(params.startDate);
+            if (!isNaN(start.getTime())) {
+                start.setHours(0, 0, 0, 0);
+                dateCond.$gte = start;
+            }
+        }
+        if (params.endDate) {
+            const end = new Date(params.endDate);
+            if (!isNaN(end.getTime())) {
+                end.setHours(23, 59, 59, 999);
+                dateCond.$lte = end;
+            }
+        }
+        if (Object.keys(dateCond).length > 0) {
+            query.createdAt = dateCond;
         }
     }
 
@@ -157,7 +227,18 @@ const applyAdvancedFilters = (query, params) => {
         const yearsMatch = strVal.match(/(\d+)/);
         if (!query.$and) query.$and = [];
 
-        if (yearsMatch) {
+        if (strVal.toLowerCase().includes('month')) {
+            const num = yearsMatch ? parseInt(yearsMatch[1], 10) : 1;
+            const regexMonthPattern = `(${num}\\s*month|${num}\\s*mo|\\b${num}\\s*months?\\b)`;
+            query.$and.push({
+                $or: [
+                    { validityPeriod: { $regex: regexMonthPattern, $options: 'i' } },
+                    { validation: { $regex: regexMonthPattern, $options: 'i' } },
+                    { 'customFields.validation': { $regex: regexMonthPattern, $options: 'i' } },
+                    { 'customFields.validityPeriod': { $regex: regexMonthPattern, $options: 'i' } }
+                ]
+            });
+        } else if (yearsMatch) {
             const num = parseInt(yearsMatch[1], 10);
             const regexNumPattern = `(${num}\\s*year|${num}\\s*years|${num}\\s*yr|\\b${num}\\b)`;
             if (num === 1) {
@@ -239,6 +320,26 @@ const applyAdvancedFilters = (query, params) => {
         'dateOfSupply', 'purchaserName', 'purchaserContact',
         'supplierCode', 'jobCode', 'jobDescription', 'remarks', 'subcontractorName'
     ];
+
+    // Project filter
+    const projectFilter = params.projectId || params.project;
+    if (projectFilter && projectFilter !== 'All' && String(projectFilter).trim()) {
+        const isProjObjId = mongoose.Types.ObjectId.isValid(projectFilter);
+        query.project = isProjObjId ? new mongoose.Types.ObjectId(projectFilter) : projectFilter;
+    }
+
+    // Store filter (when storeId is 'all' or selectedStoreId provided)
+    const storeFilter = params.selectedStoreId || params.storeFilter;
+    if (storeFilter && storeFilter !== 'All' && storeFilter !== 'all' && String(storeFilter).trim()) {
+        const isStoreObjId = mongoose.Types.ObjectId.isValid(storeFilter);
+        const storeObj = isStoreObjId ? new mongoose.Types.ObjectId(storeFilter) : storeFilter;
+        query.$or = [
+            { currentSite: storeObj },
+            ...(isStoreObjId ? [{ currentSite: storeFilter.toString() }] : []),
+            { store: storeObj },
+            ...(isStoreObjId ? [{ store: storeFilter.toString() }] : [])
+        ];
+    }
 
     for (const field of filterFields) {
         if (field === 'toolType' && query.toolType) continue;
@@ -437,20 +538,30 @@ export const resequenceProjectToolSerials = async (projectId, onProgress = null)
 const getToolsByStoreId = async (storeId, params = {}) => {
     const { page = 1, limit = 10, sortBy = 'serialNumber', sortOrder = 'asc' } = params;
 
-    const isObjId = mongoose.Types.ObjectId.isValid(storeId);
+    const isAll = !storeId || storeId === 'all';
+    const isObjId = !isAll && mongoose.Types.ObjectId.isValid(storeId);
     const storeObjId = isObjId ? new mongoose.Types.ObjectId(storeId) : storeId;
-    const storeKey = storeId ? storeId.toString() : '';
+    const storeKey = isAll ? 'all' : (storeId ? storeId.toString() : '');
 
     const query = {
-        $or: [
+        isDeleted: { $ne: true },
+        isScrapped: { $ne: true }
+    };
+
+    if (!isAll) {
+        query.$or = [
             { currentSite: storeObjId },
             ...(isObjId ? [{ currentSite: storeId.toString() }] : []),
             { store: storeObjId },
             ...(isObjId ? [{ store: storeId.toString() }] : [])
-        ],
-        isDeleted: { $ne: true },
-        isScrapped: { $ne: true }
-    };
+        ];
+    } else if (params.userStores && Array.isArray(params.userStores) && params.userStores.length > 0) {
+        const userStoreObjIds = params.userStores.map(s => mongoose.Types.ObjectId.isValid(s) ? new mongoose.Types.ObjectId(s) : s);
+        query.$or = [
+            { currentSite: { $in: userStoreObjIds } },
+            { store: { $in: userStoreObjIds } }
+        ];
+    }
 
     if (params.assignedToolIds) {
         const assignedIds = Array.isArray(params.assignedToolIds)
@@ -477,7 +588,7 @@ const getToolsByStoreId = async (storeId, params = {}) => {
     // Fast lean response for multi-page Select All across filters
     if (params.onlyIds === 'true' || params.onlyIds === true || params.allIds === 'true' || params.allIds === true) {
         const leanTools = await Tool.find(query)
-            .select('_id toolId toolCode description name status isPrinted category toolType serialNumber validityPeriod validation')
+            .select('_id toolId toolCode description name status isPrinted category toolType serialNumber validityPeriod validation currentSite store project')
             .sort(sort)
             .lean();
         return {
@@ -488,15 +599,25 @@ const getToolsByStoreId = async (storeId, params = {}) => {
     }
 
     const storeMatchFilter = {
-        $or: [
+        isDeleted: { $ne: true },
+        isScrapped: { $ne: true }
+    };
+
+    if (!isAll) {
+        storeMatchFilter.$or = [
             { currentSite: storeObjId },
             ...(isObjId ? [{ currentSite: storeId.toString() }] : []),
             { store: storeObjId },
             ...(isObjId ? [{ store: storeId.toString() }] : [])
-        ],
-        isDeleted: { $ne: true },
-        isScrapped: { $ne: true }
-    };
+        ];
+    } else if (params.userStores && Array.isArray(params.userStores) && params.userStores.length > 0) {
+        const userStoreObjIds = params.userStores.map(s => mongoose.Types.ObjectId.isValid(s) ? new mongoose.Types.ObjectId(s) : s);
+        storeMatchFilter.$or = [
+            { currentSite: { $in: userStoreObjIds } },
+            { store: { $in: userStoreObjIds } }
+        ];
+    }
+
     if (params.assignedToolIds) {
         const assignedIds = Array.isArray(params.assignedToolIds)
             ? params.assignedToolIds
@@ -504,6 +625,24 @@ const getToolsByStoreId = async (storeId, params = {}) => {
         if (assignedIds.length > 0) {
             storeMatchFilter._id = { $in: assignedIds.map(id => mongoose.Types.ObjectId.isValid(id) ? new mongoose.Types.ObjectId(id) : id) };
         }
+    }
+
+    const projMatch = params.projectId || params.project;
+    if (projMatch && projMatch !== 'All' && String(projMatch).trim()) {
+        const isProjObjId = mongoose.Types.ObjectId.isValid(projMatch);
+        storeMatchFilter.project = isProjObjId ? new mongoose.Types.ObjectId(projMatch) : projMatch;
+    }
+
+    const storeMatch = params.selectedStoreId || params.storeFilter;
+    if (isAll && storeMatch && storeMatch !== 'All' && storeMatch !== 'all' && String(storeMatch).trim()) {
+        const isStoreObjId = mongoose.Types.ObjectId.isValid(storeMatch);
+        const stObj = isStoreObjId ? new mongoose.Types.ObjectId(storeMatch) : storeMatch;
+        storeMatchFilter.$or = [
+            { currentSite: stObj },
+            ...(isStoreObjId ? [{ currentSite: storeMatch.toString() }] : []),
+            { store: stObj },
+            ...(isStoreObjId ? [{ store: storeMatch.toString() }] : [])
+        ];
     }
 
     const skip = (page - 1) * limit;
@@ -514,13 +653,22 @@ const getToolsByStoreId = async (storeId, params = {}) => {
         (params.search && String(params.search).trim()) ||
         (params.category && params.category !== 'All') ||
         (params.status && params.status !== 'All') ||
-        (params.printStatus && params.printStatus !== 'All')
+        (params.printStatus && params.printStatus !== 'All') ||
+        (params.expiryStatus && params.expiryStatus !== 'All') ||
+        (params.expiryFilter && params.expiryFilter !== 'All') ||
+        (params.projectId && params.projectId !== 'All') ||
+        (params.project && params.project !== 'All') ||
+        (params.selectedStoreId && params.selectedStoreId !== 'All') ||
+        (params.storeFilter && params.storeFilter !== 'All') ||
+        Boolean(params.startDate || params.endDate)
     );
 
     let statusCountsPromise;
     if (cachedStatus && (cachedStatus.expiresAt > Date.now() || hasSearchOrFilters)) {
         statusCountsPromise = Promise.resolve([cachedStatus.counts]);
     } else {
+        const now = new Date();
+        const threeMonthsAhead = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
         statusCountsPromise = Tool.aggregate([
             { $match: storeMatchFilter },
             {
@@ -530,8 +678,24 @@ const getToolsByStoreId = async (storeId, params = {}) => {
                     available: { $sum: { $cond: [{ $eq: ['$status', 'Available'] }, 1, 0] } },
                     moving: { $sum: { $cond: [{ $in: ['$status', ['Moving', 'In Transit']] }, 1, 0] } },
                     repair: { $sum: { $cond: [{ $in: ['$status', ['Repair', 'Under Repair', 'Damaged/Repair']] }, 1, 0] } },
+                    missing: { $sum: { $cond: [{ $eq: ['$status', 'Missing'] }, 1, 0] } },
                     printed: { $sum: { $cond: [{ $eq: ['$isPrinted', true] }, 1, 0] } },
-                    unprinted: { $sum: { $cond: [{ $ne: ['$isPrinted', true] }, 1, 0] } }
+                    unprinted: { $sum: { $cond: [{ $ne: ['$isPrinted', true] }, 1, 0] } },
+                    expired: { $sum: { $cond: [{ $and: [{ $ne: ['$nextInspectionDueDate', null] }, { $lt: ['$nextInspectionDueDate', now] }] }, 1, 0] } },
+                    expiringSoon: {
+                        $sum: {
+                            $cond: [
+                                {
+                                    $and: [
+                                        { $gte: ['$nextInspectionDueDate', now] },
+                                        { $lte: ['$nextInspectionDueDate', threeMonthsAhead] }
+                                    ]
+                                },
+                                1,
+                                0
+                            ]
+                        }
+                    }
                 }
             }
         ]).then(res => {
@@ -541,8 +705,11 @@ const getToolsByStoreId = async (storeId, params = {}) => {
                     available: res[0].available || 0,
                     moving: res[0].moving || 0,
                     repair: res[0].repair || 0,
+                    missing: res[0].missing || 0,
                     printed: res[0].printed || 0,
-                    unprinted: res[0].unprinted || 0
+                    unprinted: res[0].unprinted || 0,
+                    expired: res[0].expired || 0,
+                    expiringSoon: res[0].expiringSoon || 0
                 };
                 statusCountsCache.set(storeKey, { counts, expiresAt: Date.now() + 60 * 1000 });
                 return [counts];
@@ -568,12 +735,25 @@ const getToolsByStoreId = async (storeId, params = {}) => {
         available: statusAgg[0].available || 0,
         moving: statusAgg[0].moving || 0,
         repair: statusAgg[0].repair || 0,
+        missing: statusAgg[0].missing || 0,
         printed: statusAgg[0].printed || 0,
-        unprinted: statusAgg[0].unprinted || 0
-    } : { all: total, available: 0, moving: 0, repair: 0, printed: 0, unprinted: 0 };
+        unprinted: statusAgg[0].unprinted || 0,
+        expired: statusAgg[0].expired || 0,
+        expiringSoon: statusAgg[0].expiringSoon || 0
+    } : { all: total, available: 0, moving: 0, repair: 0, missing: 0, printed: 0, unprinted: 0, expired: 0, expiringSoon: 0 };
+
+    const normalizedData = (data || []).map(t => {
+        if (t.validityPeriod) t.validityPeriod = normalizeValidityPeriod(t.validityPeriod);
+        if (t.validation) t.validation = normalizeValidityPeriod(t.validation);
+        if (t.customFields) {
+            if (t.customFields.validation) t.customFields.validation = normalizeValidityPeriod(t.customFields.validation);
+            if (t.customFields.validityPeriod) t.customFields.validityPeriod = normalizeValidityPeriod(t.customFields.validityPeriod);
+        }
+        return t;
+    });
 
     return {
-        data,
+        data: normalizedData,
         total,
         statusCounts,
         page: parseInt(page),
@@ -599,6 +779,99 @@ const processToolData = (toolData) => {
     return data;
 };
 
+export const computeToolExpiryDate = (data) => {
+    if (!data) return null;
+
+    // 1. Resolve start date (validationStartDate -> dateOfSupply -> createdAt -> now)
+    const rawDateStr = data.validationStartDate ||
+        (data.customFields && typeof data.customFields.get === 'function' ? data.customFields.get('validationStartDate') : data.customFields?.validationStartDate) ||
+        data.dateOfSupply ||
+        (data.customFields && typeof data.customFields.get === 'function' ? data.customFields.get('dateOfSupply') : data.customFields?.dateOfSupply) ||
+        data.createdAt;
+
+    let startDate = null;
+    if (rawDateStr) {
+        if (rawDateStr instanceof Date && !isNaN(rawDateStr.getTime())) {
+            startDate = new Date(rawDateStr);
+        } else {
+            const str = String(rawDateStr).trim();
+            if (!isNaN(Number(str)) && Number(str) > 30000 && Number(str) < 100000 && !str.includes('/') && !str.includes('-')) {
+                const excelEpoch = new Date(Date.UTC(1899, 11, 30));
+                const dateObj = new Date(excelEpoch.getTime() + Number(str) * 86400000);
+                if (!isNaN(dateObj.getTime())) {
+                    startDate = dateObj;
+                }
+            } else {
+                const dmy = str.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+                if (dmy) {
+                    const p1 = parseInt(dmy[1], 10);
+                    const p2 = parseInt(dmy[2], 10);
+                    const y = parseInt(dmy[3], 10);
+                    if (p1 > 12) {
+                        startDate = new Date(y, p2 - 1, p1);
+                    } else if (p2 > 12) {
+                        startDate = new Date(y, p1 - 1, p2);
+                    } else {
+                        startDate = new Date(y, p2 - 1, p1);
+                    }
+                } else {
+                    const parsed = new Date(str);
+                    if (!isNaN(parsed.getTime())) {
+                        startDate = parsed;
+                    }
+                }
+            }
+        }
+    }
+    if (!startDate || isNaN(startDate.getTime())) {
+        startDate = new Date();
+    }
+
+    // 2. Resolve validity period (supports months, days, years, exact dates)
+    let rawValidity = data.validityPeriod ||
+        data.validation ||
+        (data.customFields && typeof data.customFields.get === 'function' ? (data.customFields.get('validation') || data.customFields.get('validityPeriod')) : (data.customFields?.validation || data.customFields?.validityPeriod));
+    if (typeof rawValidity === 'string') rawValidity = rawValidity.trim();
+
+    if (rawValidity && rawValidity !== 'N/A' && rawValidity !== '-' && rawValidity !== '') {
+        const strVal = String(rawValidity).trim();
+
+        // 2a. Check if it's already an explicit date (e.g. DD/MM/YYYY or YYYY-MM-DD)
+        const dmy = strVal.match(/^(\d{1,2})[/-](\d{1,2})[/-](\d{4})$/);
+        if (dmy) {
+            const p1 = parseInt(dmy[1], 10);
+            const p2 = parseInt(dmy[2], 10);
+            const y = parseInt(dmy[3], 10);
+            const explicitDate = p1 > 12 ? new Date(y, p2 - 1, p1) : new Date(y, p1 - 1, p2);
+            if (!isNaN(explicitDate.getTime())) return explicitDate;
+        }
+
+        const match = strVal.match(/(\d+)/);
+        if (match) {
+            const num = parseInt(match[1], 10);
+            const lower = strVal.toLowerCase();
+            const expiry = new Date(startDate);
+            if (lower.includes('month') || lower.includes('mo')) {
+                expiry.setMonth(expiry.getMonth() + num);
+                return expiry;
+            } else if (lower.includes('day')) {
+                expiry.setDate(expiry.getDate() + num);
+                return expiry;
+            } else {
+                expiry.setFullYear(expiry.getFullYear() + num);
+                return expiry;
+            }
+        }
+    }
+
+    // Default fallback based on purchaser
+    const purchaserStr = String(data.purchaserName || (data.customFields && typeof data.customFields.get === 'function' ? data.customFields.get('purchaserName') : data.customFields?.purchaserName) || '').trim().toLowerCase();
+    const defaultYears = (purchaserStr === 'third party inspection' || purchaserStr.includes('third party inspection')) ? 1 : 3;
+    const expiry = new Date(startDate);
+    expiry.setFullYear(expiry.getFullYear() + defaultYears);
+    return expiry;
+};
+
 const createToolInStore = async (toolData) => {
     const data = processToolData(toolData);
     if (!data.currentSite && toolData.storeId) data.currentSite = toolData.storeId;
@@ -620,6 +893,10 @@ const createToolInStore = async (toolData) => {
             data.validityPeriod = '3 Years';
         }
     }
+
+    if (!data.nextInspectionDueDate) {
+        data.nextInspectionDueDate = computeToolExpiryDate(data);
+    }
     if (!data.toolId) {
         const projectScopeKey = ToolIdGenerator.getProjectScopeKey(data);
         const serialNum = await ToolIdGenerator.allocateSerial(projectScopeKey);
@@ -633,25 +910,35 @@ const createToolInStore = async (toolData) => {
     return tool;
 };
 
+export const normalizeValidityPeriod = (val) => {
+    if (!val || typeof val !== 'string') return val;
+    const str = val.trim();
+    if (!str || str === 'N/A' || str === '-') return str;
+
+    const monthMatch = str.match(/^(\d+)\s*months?$/i);
+    if (monthMatch) {
+        const months = parseInt(monthMatch[1], 10);
+        if (months >= 12 && months % 12 === 0) {
+            const y = months / 12;
+            return `${y} ${y === 1 ? 'Year' : 'Years'}`;
+        }
+        return `${months} ${months === 1 ? 'Month' : 'Months'}`;
+    }
+
+    const yearMatch = str.match(/^(\d+)\s*years?$/i);
+    if (yearMatch) {
+        const y = parseInt(yearMatch[1], 10);
+        return `${y} ${y === 1 ? 'Year' : 'Years'}`;
+    }
+
+    return str;
+};
+
 const addValidityPeriods = (existingVal, newVal) => {
-    if (newVal === undefined || newVal === null || String(newVal).trim() === '') {
-        return existingVal;
+    if (newVal !== undefined && newVal !== null && String(newVal).trim() !== '') {
+        return normalizeValidityPeriod(String(newVal).trim());
     }
-    const newMatch = String(newVal).match(/(\d+)/);
-    if (!newMatch) {
-        return newVal;
-    }
-    const newYears = parseInt(newMatch[1], 10);
-    if (!existingVal || existingVal === 'N/A' || String(existingVal).trim() === '' || String(existingVal).trim() === '-') {
-        return String(newVal).toLowerCase().includes('year') ? newVal : `${newVal} Years`;
-    }
-    const existingMatch = String(existingVal).match(/(\d+)/);
-    if (!existingMatch) {
-        return String(newVal).toLowerCase().includes('year') ? newVal : `${newVal} Years`;
-    }
-    const existingYears = parseInt(existingMatch[1], 10);
-    const totalYears = existingYears + newYears;
-    return `${totalYears} Years`;
+    return normalizeValidityPeriod(existingVal);
 };
 
 export const syncToolIdReferences = async (toolObjectId, oldToolId, newToolId) => {
@@ -758,12 +1045,13 @@ const updateToolById = async (id, toolData) => {
     if (!existingTool) throw new Error('Tool not found');
 
     const data = processToolData(toolData);
-    if (toolData.validityPeriod !== undefined) {
-        const rawVal = existingTool.validityPeriod || '';
-        const existingVal = (rawVal && rawVal !== 'N/A')
-            ? rawVal
-            : (existingTool.customFields?.get?.('validation') || existingTool.customFields?.get?.('validityPeriod') || rawVal);
-        data.validityPeriod = addValidityPeriods(existingVal, toolData.validityPeriod);
+    if (toolData.validityPeriod !== undefined || toolData.validation !== undefined) {
+        const cleanVal = normalizeValidityPeriod(String(toolData.validityPeriod !== undefined ? toolData.validityPeriod : toolData.validation).trim());
+        data.validityPeriod = cleanVal;
+        data.validation = cleanVal;
+        if (!data.customFields) data.customFields = {};
+        data.customFields.validation = cleanVal;
+        data.customFields.validityPeriod = cleanVal;
     }
 
     // Merge existing tool record with new data to check if toolId prefix or full toolId changes
@@ -778,13 +1066,55 @@ const updateToolById = async (id, toolData) => {
         customFields: mergedCustomFields
     };
 
-    const serialNum = existingTool.serialNumber || 1;
+    // Only recalculate toolId if prefix-defining fields were modified and tool is not already printed
+    const PREFIX_FIELDS = [
+        'description',
+        'metalType',
+        'toolVariant',
+        'capacity',
+        'safeWorkingLoad',
+        'dateOfSupply',
+        'purchaserName'
+    ];
+    const isPrefixAffected = PREFIX_FIELDS.some(
+        (field) => toolData[field] !== undefined && toolData[field] !== null && String(toolData[field]).trim() !== ''
+    );
+
+    let serialNum = existingTool.serialNumber;
+    if (!serialNum || isNaN(serialNum)) {
+        const match = (existingTool.toolId || '').match(/\d+$/);
+        serialNum = match ? parseInt(match[0], 10) : 1;
+    }
+
     const oldToolId = existingTool.toolId;
-    const newToolId = ToolIdGenerator.generateToolId(mergedToolData, serialNum);
-    const newQrLink = ToolIdGenerator.generateQrLink(newToolId);
+    let newToolId = oldToolId;
+    let newQrLink = existingTool.qrLink || ToolIdGenerator.generateQrLink(oldToolId);
+
+    if (!existingTool.isPrinted && isPrefixAffected) {
+        const candidateToolId = ToolIdGenerator.generateToolId(mergedToolData, serialNum);
+        if (candidateToolId !== oldToolId) {
+            const conflict = await Tool.findOne({
+                _id: { $ne: existingTool._id },
+                project: mergedToolData.project || existingTool.project,
+                toolId: candidateToolId
+            }).select('_id').lean();
+
+            if (!conflict) {
+                newToolId = candidateToolId;
+                newQrLink = ToolIdGenerator.generateQrLink(candidateToolId);
+            } else {
+                console.warn(`[UpdateTool] Collision detected for Tool ID ${candidateToolId}. Retaining existing ID ${oldToolId}.`);
+            }
+        }
+    }
 
     data.toolId = newToolId;
+    data.serialNumber = serialNum;
     data.qrLink = newQrLink;
+
+    if (toolData.validityPeriod !== undefined || toolData.dateOfSupply !== undefined || toolData.validationStartDate !== undefined || !existingTool.nextInspectionDueDate) {
+        data.nextInspectionDueDate = computeToolExpiryDate(mergedToolData);
+    }
 
     const tool = await Tool.findByIdAndUpdate(existingTool._id, data, { new: true, runValidators: true });
     if (!tool) throw new Error('Tool not found');
@@ -828,7 +1158,7 @@ const deleteToolById = async (id, user = {}) => {
         tool.originalSerialNumber = tool.serialNumber;
     }
 
-    // UNPRINTED TOOL -> Soft Delete to Trash, RE-SEQUENCE active tools!
+    // UNPRINTED TOOL -> Soft Delete to Trash
     tool.isDeleted = true;
     tool.isScrapped = false;
     tool.status = 'Deleted';
@@ -838,10 +1168,6 @@ const deleteToolById = async (id, user = {}) => {
         tool.toolId = `__TRASHED_${tool._id}_${tool.toolId}`;
     }
     await tool.save();
-
-    if (tool.project || tool.currentSite) {
-        await resequenceProjectToolSerials(tool.project || tool.currentSite);
-    }
 
     const auditLog = new ToolAuditLog({
         user: userInfo,
@@ -854,7 +1180,8 @@ const deleteToolById = async (id, user = {}) => {
     });
     await auditLog.save();
 
-    invalidateStoreStatusCache(tool.currentSite);
+    invalidateStoreStatusCache(tool.currentSite || tool.store);
+    invalidateStoreStatusCache();
     return tool;
 };
 
@@ -873,7 +1200,7 @@ const bulkDeleteTools = async ({ toolIds, storeId, user }) => {
         isScrapped: { $ne: true }
     };
 
-    if (storeId) {
+    if (storeId && storeId !== 'all') {
         query.$or = [
             { currentSite: storeId },
             { store: storeId }
@@ -948,22 +1275,22 @@ const bulkDeleteTools = async ({ toolIds, storeId, user }) => {
         }
     }
 
-    for (const projId of affectedProjectIds) {
-        await resequenceProjectToolSerials(projId);
-    }
-
     const auditLog = new ToolAuditLog({
         user: userInfo,
         dateTime: new Date(),
         action: 'Bulk Delete Unprinted Tools',
         store: storeId || undefined,
         affectedToolsCount: toolsToDelete.length,
-        toolIds: targetToolIds,
+        toolIds: targetToolIds.slice(0, 500),
         remarks: `Bulk deleted ${toolsToDelete.length} unprinted tools to Trash`
     });
     await auditLog.save();
 
-    invalidateStoreStatusCache(storeId);
+    if (storeId) {
+        invalidateStoreStatusCache(storeId);
+    filterOptionsCache.clear();
+    }
+    invalidateStoreStatusCache();
     return { count: toolsToDelete.length, auditLogId: auditLog._id };
 };
 
@@ -1090,27 +1417,21 @@ const bulkScrapTools = async ({ toolIds, reason = '', user }) => {
 };
 
 const getScrappedTools = async (params = {}) => {
-    const { page = 1, limit = 10, search = '', storeId, projectId, disposalStatus = 'pending', sortBy = 'scrappedAt', sortOrder = 'desc' } = params;
-    const query = { isScrapped: true };
-
-    if (disposalStatus === 'pending') {
-        query.isDisposed = { $ne: true };
-    } else if (disposalStatus === 'disposed') {
-        query.isDisposed = true;
-    } // if 'all', match both pending and disposed
+    const { page = 1, limit = 10, search = '', storeId, projectId, disposalStatus = 'all', sortBy = 'scrappedAt', sortOrder = 'desc' } = params;
+    const baseFilter = { isScrapped: true, isDeleted: { $ne: true } };
 
     if (storeId && storeId !== 'All') {
-        query.$or = [
+        baseFilter.$or = [
             { currentSite: storeId },
             { store: storeId }
         ];
     } else if (projectId && projectId !== 'All') {
-        query.project = projectId;
+        baseFilter.project = projectId;
     }
 
     if (search) {
-        if (!query.$and) query.$and = [];
-        query.$and.push({
+        if (!baseFilter.$and) baseFilter.$and = [];
+        baseFilter.$and.push({
             $or: [
                 { description: { $regex: search, $options: 'i' } },
                 { toolId: { $regex: search, $options: 'i' } },
@@ -1119,10 +1440,17 @@ const getScrappedTools = async (params = {}) => {
         });
     }
 
+    const query = { ...baseFilter };
+    if (disposalStatus === 'pending') {
+        query.isDisposed = { $ne: true };
+    } else if (disposalStatus === 'disposed') {
+        query.isDisposed = true;
+    } // if 'all', match both pending and disposed
+
     const sort = { [sortBy]: sortOrder === 'asc' ? 1 : -1 };
     const skip = (parseInt(page) - 1) * parseInt(limit);
 
-    const [data, total] = await Promise.all([
+    const [data, total, pendingCount, disposedCount, allCount] = await Promise.all([
         Tool.find(query)
             .populate('project', 'name projectCode')
             .populate('currentSite', 'name location')
@@ -1131,7 +1459,10 @@ const getScrappedTools = async (params = {}) => {
             .sort(sort)
             .skip(skip)
             .limit(parseInt(limit)),
-        Tool.countDocuments(query)
+        Tool.countDocuments(query),
+        Tool.countDocuments({ ...baseFilter, isDisposed: { $ne: true } }),
+        Tool.countDocuments({ ...baseFilter, isDisposed: true }),
+        Tool.countDocuments(baseFilter)
     ]);
 
     return {
@@ -1139,7 +1470,12 @@ const getScrappedTools = async (params = {}) => {
         total,
         page: parseInt(page),
         limit: parseInt(limit),
-        totalPages: Math.ceil(total / limit)
+        totalPages: Math.ceil(total / limit),
+        counts: {
+            pending: pendingCount,
+            disposed: disposedCount,
+            all: allCount
+        }
     };
 };
 
@@ -1228,14 +1564,59 @@ const restoreToolById = async (id, user = {}) => {
     }
 
     const wasUnprinted = !tool.isPrinted;
+    const projId = tool.project || tool.currentSite;
+    const projIdStr = projId ? (projId._id ? projId._id.toString() : projId.toString()) : null;
 
-    // Use temporary toolId to guarantee no E11000 index collision during un-deletion
-    if (wasUnprinted && tool.toolId && !tool.toolId.startsWith('__RESTORE_TEMP_')) {
-        tool.toolId = `__RESTORE_TEMP_${tool._id}_${Date.now()}`;
-    } else if (tool.toolId && tool.toolId.startsWith('__TRASHED_')) {
-        tool.toolId = tool.toolId.replace(/^__TRASHED_[^_]+_/, '');
+    // Clean up internal prefixes from toolId
+    let targetToolId = (tool.toolId || '')
+        .replace(/^__TRASHED_[^_]+_/, '')
+        .replace(/^__RESTORE_TEMP_[^_]+_/, '');
+
+    let targetSerial = tool.originalSerialNumber || tool.serialNumber || 1;
+
+    // For unprinted tools, ensure clean non-colliding Tool ID and Serial Number
+    if (wasUnprinted && projIdStr) {
+        const isObjId = mongoose.Types.ObjectId.isValid(projIdStr);
+        const projFilter = {
+            $or: [
+                { project: projIdStr },
+                ...(isObjId ? [{ project: new mongoose.Types.ObjectId(projIdStr) }] : []),
+                { currentSite: projIdStr },
+                ...(isObjId ? [{ currentSite: new mongoose.Types.ObjectId(projIdStr) }] : [])
+            ]
+        };
+
+        const existingCollision = await Tool.findOne({
+            ...projFilter,
+            _id: { $ne: tool._id },
+            isDeleted: { $ne: true },
+            toolId: targetToolId
+        }).select('_id').lean();
+
+        if (existingCollision) {
+            // Find highest serial currently in project to append cleanly at end
+            const highestSerialDoc = await Tool.findOne({
+                ...projFilter,
+                _id: { $ne: tool._id },
+                isDeleted: { $ne: true }
+            }).sort({ serialNumber: -1 }).select('serialNumber').lean();
+
+            let nextSerial = Math.max(1, (highestSerialDoc?.serialNumber || 0) + 1);
+            let generatedId = ToolIdGenerator.generateToolId(tool, nextSerial);
+
+            while (await Tool.findOne({ ...projFilter, _id: { $ne: tool._id }, isDeleted: { $ne: true }, toolId: generatedId }).select('_id').lean()) {
+                nextSerial++;
+                generatedId = ToolIdGenerator.generateToolId(tool, nextSerial);
+            }
+
+            targetSerial = nextSerial;
+            targetToolId = generatedId;
+        }
     }
 
+    tool.toolId = targetToolId;
+    tool.serialNumber = targetSerial;
+    tool.qrLink = ToolIdGenerator.generateQrLink(targetToolId);
     tool.isDeleted = false;
     tool.isScrapped = false;
     tool.isDisposed = false;
@@ -1249,11 +1630,6 @@ const restoreToolById = async (id, user = {}) => {
     tool.scrappedAt = null;
     tool.scrappedBy = null;
     await tool.save();
-
-    const projId = tool.project || tool.currentSite;
-    if (projId) {
-        await resequenceProjectToolSerials(projId);
-    }
 
     const updatedTool = await Tool.findById(tool._id).populate('project').populate('currentSite').lean();
 
@@ -1271,6 +1647,11 @@ const restoreToolById = async (id, user = {}) => {
         remarks: `Restored tool ${updatedTool.toolId}`
     });
     await auditLog.save();
+
+    if (updatedTool.currentSite || updatedTool.store) {
+        invalidateStoreStatusCache(updatedTool.currentSite || updatedTool.store);
+    }
+    invalidateStoreStatusCache();
 
     return updatedTool;
 };
@@ -1294,26 +1675,89 @@ const bulkRestoreTools = async ({ toolIds, user }) => {
         return { count: 0, message: 'No deleted or scrapped tools found to restore' };
     }
 
-    const affectedProjectIds = new Set();
-
+    // Group tools by project for fast bulk collision resolution
+    const projectHighestSerial = new Map();
+    const reservedToolIdsInBatch = new Set();
+    const affectedStoreIds = new Set();
     const restoreOps = [];
+    const targetToolIds = [];
+
     for (const tool of toolsToRestore) {
         const wasUnprinted = !tool.isPrinted;
-        let restoredToolId = tool.toolId;
+        const projId = tool.project || tool.currentSite;
+        const projIdStr = projId ? (projId._id ? projId._id.toString() : projId.toString()) : null;
 
-        // Use temporary toolId to guarantee no E11000 index collision during un-deletion
-        if (wasUnprinted && tool.toolId && !tool.toolId.startsWith('__RESTORE_TEMP_')) {
-            restoredToolId = `__RESTORE_TEMP_${tool._id}_${Date.now()}`;
-        } else if (tool.toolId && tool.toolId.startsWith('__TRASHED_')) {
-            restoredToolId = tool.toolId.replace(/^__TRASHED_[^_]+_/, '');
+        if (tool.currentSite) affectedStoreIds.add(tool.currentSite.toString());
+        else if (tool.store) affectedStoreIds.add(tool.store.toString());
+
+        let cleanToolId = (tool.toolId || '')
+            .replace(/^__TRASHED_[^_]+_/, '')
+            .replace(/^__RESTORE_TEMP_[^_]+_/, '');
+
+        let finalSerial = tool.originalSerialNumber || tool.serialNumber || 1;
+        let finalToolId = cleanToolId;
+
+        if (wasUnprinted && projIdStr) {
+            const isObjId = mongoose.Types.ObjectId.isValid(projIdStr);
+            const projFilter = {
+                $or: [
+                    { project: projIdStr },
+                    ...(isObjId ? [{ project: new mongoose.Types.ObjectId(projIdStr) }] : []),
+                    { currentSite: projIdStr },
+                    ...(isObjId ? [{ currentSite: new mongoose.Types.ObjectId(projIdStr) }] : [])
+                ]
+            };
+
+            // Check if cleanToolId is already in use by active tools in DB or by a prior tool in this batch
+            const isCollidingInDb = await Tool.findOne({
+                ...projFilter,
+                _id: { $nin: toolIds },
+                isDeleted: { $ne: true },
+                toolId: cleanToolId
+            }).select('_id').lean();
+
+            const isCollidingInBatch = reservedToolIdsInBatch.has(`${projIdStr}_${cleanToolId}`);
+
+            if (isCollidingInDb || isCollidingInBatch) {
+                // Determine next serial for this project
+                if (!projectHighestSerial.has(projIdStr)) {
+                    const highestDoc = await Tool.findOne({
+                        ...projFilter,
+                        _id: { $nin: toolIds },
+                        isDeleted: { $ne: true }
+                    }).sort({ serialNumber: -1 }).select('serialNumber').lean();
+                    projectHighestSerial.set(projIdStr, Math.max(1, (highestDoc?.serialNumber || 0)));
+                }
+
+                let nextSerial = projectHighestSerial.get(projIdStr) + 1;
+                let generatedId = ToolIdGenerator.generateToolId(tool, nextSerial);
+
+                while (
+                    reservedToolIdsInBatch.has(`${projIdStr}_${generatedId}`) ||
+                    await Tool.findOne({ ...projFilter, _id: { $nin: toolIds }, isDeleted: { $ne: true }, toolId: generatedId }).select('_id').lean()
+                ) {
+                    nextSerial++;
+                    generatedId = ToolIdGenerator.generateToolId(tool, nextSerial);
+                }
+
+                projectHighestSerial.set(projIdStr, nextSerial);
+                finalSerial = nextSerial;
+                finalToolId = generatedId;
+            }
+            reservedToolIdsInBatch.add(`${projIdStr}_${finalToolId}`);
         }
+
+        const finalQrLink = ToolIdGenerator.generateQrLink(finalToolId);
+        targetToolIds.push(finalToolId);
 
         restoreOps.push({
             updateOne: {
                 filter: { _id: tool._id },
                 update: {
                     $set: {
-                        toolId: restoredToolId,
+                        toolId: finalToolId,
+                        serialNumber: finalSerial,
+                        qrLink: finalQrLink,
                         isDeleted: false,
                         isScrapped: false,
                         status: 'Available',
@@ -1325,21 +1769,11 @@ const bulkRestoreTools = async ({ toolIds, user }) => {
                 }
             }
         });
-
-        if (tool.project) affectedProjectIds.add(tool.project.toString());
-        else if (tool.currentSite) affectedProjectIds.add(tool.currentSite.toString());
     }
 
     if (restoreOps.length > 0) {
         await Tool.bulkWrite(restoreOps, { ordered: false });
     }
-
-    for (const projId of affectedProjectIds) {
-        await resequenceProjectToolSerials(projId);
-    }
-
-    const restoredTools = await Tool.find({ _id: { $in: toolIds } }).select('toolId').lean();
-    const targetToolIds = restoredTools.map(t => t.toolId || t._id.toString());
 
     const auditLog = new ToolAuditLog({
         user: {
@@ -1350,26 +1784,46 @@ const bulkRestoreTools = async ({ toolIds, user }) => {
         dateTime: new Date(),
         action: 'Bulk Restore Tools',
         affectedToolsCount: toolsToRestore.length,
-        toolIds: targetToolIds,
+        toolIds: targetToolIds.slice(0, 500),
         remarks: `Bulk restored ${toolsToRestore.length} tools`
     });
     await auditLog.save();
+
+    for (const sId of affectedStoreIds) {
+        invalidateStoreStatusCache(sId);
+    }
+    invalidateStoreStatusCache();
 
     return { count: toolsToRestore.length, auditLogId: auditLog._id };
 };
 
 const permanentDeleteToolById = async (id, user = {}) => {
-    const tool = await Tool.findById(id);
+    const tool = await Tool.findById(id).select('_id toolId project currentSite store isDeleted isPrinted').lean();
     if (!tool) throw new Error('Tool not found');
 
     const projectId = tool.project || tool.currentSite;
     const toolIdStr = tool.toolId || tool._id.toString();
     const storeId = tool.currentSite || tool.store;
+    // Resequence ONLY if an active unprinted tool was deleted directly (not already soft-deleted in Trash)
+    const wasActiveUnprinted = !tool.isDeleted && !tool.isPrinted;
 
     await Tool.findByIdAndDelete(id);
 
-    if (projectId) {
-        await resequenceProjectToolSerials(projectId);
+    // Concurrently clean up any residual references (e.g. missing records or movement logs)
+    await Promise.all([
+        MissingTool.deleteMany({ tool: id }),
+        ToolMovement.deleteMany({ tool: id })
+    ]);
+
+    // If an active tool was directly purged without being trashed first, resequence in background so HTTP response is instant
+    if (projectId && wasActiveUnprinted) {
+        setImmediate(async () => {
+            try {
+                await resequenceProjectToolSerials(projectId);
+            } catch (err) {
+                console.error('Background resequence error after permanentDeleteToolById:', err);
+            }
+        });
     }
 
     const auditLog = new ToolAuditLog({
@@ -1387,6 +1841,12 @@ const permanentDeleteToolById = async (id, user = {}) => {
     });
     await auditLog.save();
 
+    if (storeId) {
+        invalidateStoreStatusCache(storeId);
+    filterOptionsCache.clear();
+    }
+    invalidateStoreStatusCache();
+
     return { success: true, message: 'Tool permanently deleted' };
 };
 
@@ -1395,24 +1855,49 @@ const bulkPermanentDeleteTools = async ({ toolIds, user }) => {
         throw new Error('Specific tool IDs must be selected for bulk permanent delete');
     }
 
-    const toolsToDelete = await Tool.find({ _id: { $in: toolIds } });
+    const toolsToDelete = await Tool.find({ _id: { $in: toolIds } })
+        .select('_id toolId project currentSite store isDeleted isPrinted')
+        .lean();
+
     if (!toolsToDelete || toolsToDelete.length === 0) {
         return { count: 0, message: 'No matching tools found for permanent deletion' };
     }
 
-    const affectedProjectIds = new Set();
+    const activeAffectedProjectIds = new Set();
+    const affectedStoreIds = new Set();
     const targetToolIds = [];
 
     for (const tool of toolsToDelete) {
         targetToolIds.push(tool.toolId || tool._id.toString());
-        if (tool.project) affectedProjectIds.add(tool.project.toString());
-        else if (tool.currentSite) affectedProjectIds.add(tool.currentSite.toString());
+        if (tool.currentSite) affectedStoreIds.add(tool.currentSite.toString());
+        else if (tool.store) affectedStoreIds.add(tool.store.toString());
+
+        // Resequence ONLY if an active unprinted tool was purged directly (not already in Trash)
+        if (!tool.isDeleted && !tool.isPrinted) {
+            if (tool.project) activeAffectedProjectIds.add(tool.project.toString());
+            else if (tool.currentSite) activeAffectedProjectIds.add(tool.currentSite.toString());
+        }
     }
 
     await Tool.deleteMany({ _id: { $in: toolIds } });
 
-    for (const projId of affectedProjectIds) {
-        await resequenceProjectToolSerials(projId);
+    // Clean up any residual dangling references concurrently
+    await Promise.all([
+        MissingTool.deleteMany({ tool: { $in: toolIds } }),
+        ToolMovement.deleteMany({ tool: { $in: toolIds } })
+    ]);
+
+    // Resequence active tools in background only if non-trashed tools were deleted
+    if (activeAffectedProjectIds.size > 0) {
+        setImmediate(async () => {
+            for (const projId of activeAffectedProjectIds) {
+                try {
+                    await resequenceProjectToolSerials(projId);
+                } catch (err) {
+                    console.error('Background resequence error after bulkPermanentDeleteTools:', err);
+                }
+            }
+        });
     }
 
     const auditLog = new ToolAuditLog({
@@ -1424,23 +1909,38 @@ const bulkPermanentDeleteTools = async ({ toolIds, user }) => {
         dateTime: new Date(),
         action: 'Bulk Permanent Delete Tools',
         affectedToolsCount: toolsToDelete.length,
-        toolIds: targetToolIds,
+        toolIds: targetToolIds.slice(0, 500),
         remarks: `Permanently deleted ${toolsToDelete.length} tools`
     });
     await auditLog.save();
+
+    for (const sId of affectedStoreIds) {
+        invalidateStoreStatusCache(sId);
+    }
+    invalidateStoreStatusCache();
 
     return { count: toolsToDelete.length, auditLogId: auditLog._id };
 };
 
 const exportToolsByStoreId = async (storeId, params = {}) => {
     const { sortBy = 'createdAt', sortOrder = 'desc', exportScope = 'filtered', exportType = 'excel' } = params;
+    const isAll = !storeId || storeId === 'all';
     const query = {
-        $or: [
-            { currentSite: storeId },
-            { store: storeId }
-        ],
         isDeleted: { $ne: true }
     };
+
+    if (!isAll) {
+        query.$or = [
+            { currentSite: storeId },
+            { store: storeId }
+        ];
+    } else if (params.userStores && Array.isArray(params.userStores) && params.userStores.length > 0) {
+        const userStoreObjIds = params.userStores.map(s => mongoose.Types.ObjectId.isValid(s) ? new mongoose.Types.ObjectId(s) : s);
+        query.$or = [
+            { currentSite: { $in: userStoreObjIds } },
+            { store: { $in: userStoreObjIds } }
+        ];
+    }
 
     if (exportScope === 'filtered') {
         applyAdvancedFilters(query, params);
@@ -1580,24 +2080,27 @@ const getToolById = async (id, storeId = null, projectId = null) => {
 };
 
 const getToolFilterOptions = async (storeId) => {
-    const storeKey = storeId ? storeId.toString() : '';
+    const isAll = !storeId || storeId === 'all';
+    const storeKey = isAll ? 'all' : (storeId ? storeId.toString() : '');
     const now = Date.now();
     const cached = filterOptionsCache.get(storeKey);
     if (cached && cached.expiresAt > now) {
         return cached.options;
     }
 
-    const isObjId = mongoose.Types.ObjectId.isValid(storeId);
+    const isObjId = !isAll && mongoose.Types.ObjectId.isValid(storeId);
     const storeObj = isObjId ? new mongoose.Types.ObjectId(storeId) : storeId;
     const storeQuery = {
-        $or: [
+        isDeleted: { $ne: true }
+    };
+    if (!isAll) {
+        storeQuery.$or = [
             { currentSite: storeObj },
             ...(isObjId ? [{ currentSite: storeId.toString() }] : []),
             { store: storeObj },
             ...(isObjId ? [{ store: storeId.toString() }] : [])
-        ],
-        isDeleted: { $ne: true }
-    };
+        ];
+    }
 
     // Categorical fields that are displayed in dropdown select menus
     const categoricalFields = [
@@ -1645,7 +2148,7 @@ const bulkEditTools = async ({ storeId, toolIds, filterCriteria, updates, user }
         isDeleted: { $ne: true }
     };
 
-    if (storeId) {
+    if (storeId && storeId !== 'all') {
         query.$or = [
             { currentSite: storeId },
             { store: storeId }
@@ -1662,57 +2165,138 @@ const bulkEditTools = async ({ storeId, toolIds, filterCriteria, updates, user }
     const snapshots = [];
     const targetToolIds = [];
 
+    // Fields that affect Tool ID prefix
+    const PREFIX_FIELDS = [
+        'description',
+        'metalType',
+        'toolVariant',
+        'capacity',
+        'safeWorkingLoad',
+        'dateOfSupply',
+        'purchaserName'
+    ];
+    const isPrefixAffected = PREFIX_FIELDS.some(
+        (field) => updates[field] !== undefined && updates[field] !== null && String(updates[field]).trim() !== ''
+    );
+
+    const bulkOps = [];
+    const idSyncList = [];
+
     for (const tool of toolsToUpdate) {
-        targetToolIds.push(tool.toolId || tool._id.toString());
+        const oldToolId = tool.toolId || tool._id.toString();
+        targetToolIds.push(oldToolId);
         const oldValues = {};
         const newValues = {};
+        const updateSet = {};
 
         for (const [key, value] of Object.entries(updates)) {
             if (value === undefined || value === null || value === '') continue;
 
-            let finalValue = value;
-            if (key === 'validityPeriod') {
-                const rawVal = tool.validityPeriod || '';
-                const existingVal = (rawVal && rawVal !== 'N/A')
-                    ? rawVal
-                    : (tool.customFields?.get?.('validation') || tool.customFields?.get?.('validityPeriod') || rawVal);
-                finalValue = addValidityPeriods(existingVal, value);
+            if (key === 'validityPeriod' || key === 'validation') {
+                const cleanVal = normalizeValidityPeriod(String(value).trim());
+                oldValues[key] = tool[key] || (tool.customFields?.get ? tool.customFields.get(key) : tool.customFields?.[key]);
+                newValues[key] = cleanVal;
+
+                tool.validityPeriod = cleanVal;
+                tool.validation = cleanVal;
+                updateSet.validityPeriod = cleanVal;
+                updateSet.validation = cleanVal;
+                updateSet['customFields.validation'] = cleanVal;
+                updateSet['customFields.validityPeriod'] = cleanVal;
+
+                if (!tool.customFields) tool.customFields = new Map();
+                if (typeof tool.customFields.set === 'function') {
+                    tool.customFields.set('validation', cleanVal);
+                    tool.customFields.set('validityPeriod', cleanVal);
+                } else {
+                    tool.customFields.validation = cleanVal;
+                    tool.customFields.validityPeriod = cleanVal;
+                }
+                continue;
             }
 
+            let finalValue = value;
             if (corePaths.includes(key)) {
                 oldValues[key] = tool[key];
                 newValues[key] = finalValue;
                 tool[key] = finalValue;
+                updateSet[key] = finalValue;
             } else {
-                oldValues[key] = tool.customFields ? tool.customFields.get(key) : undefined;
+                oldValues[key] = tool.customFields ? (typeof tool.customFields.get === 'function' ? tool.customFields.get(key) : tool.customFields[key]) : undefined;
                 newValues[key] = finalValue;
                 if (!tool.customFields) tool.customFields = new Map();
-                tool.customFields.set(key, finalValue);
+                if (typeof tool.customFields.set === 'function') {
+                    tool.customFields.set(key, finalValue);
+                } else {
+                    tool.customFields[key] = finalValue;
+                }
+                updateSet[`customFields.${key}`] = finalValue;
             }
         }
 
-        const oldToolId = tool.toolId;
-        const serialNum = tool.serialNumber || 1;
-        const newToolId = ToolIdGenerator.generateToolId(tool, serialNum);
-        const newQrLink = ToolIdGenerator.generateQrLink(newToolId);
+        // Only recalculate toolId if prefix fields actually changed AND tool is not already printed
+        let newToolId = tool.toolId;
+        if (!tool.isPrinted && isPrefixAffected) {
+            let serialNum = tool.serialNumber;
+            if (!serialNum || isNaN(serialNum)) {
+                const match = (tool.toolId || '').match(/\d+$/);
+                serialNum = match ? parseInt(match[0], 10) : 1;
+            }
+            const candidateToolId = ToolIdGenerator.generateToolId(tool, serialNum);
+            if (candidateToolId !== oldToolId) {
+                // Check if candidate ID is already taken by another tool in the same project
+                const conflict = await Tool.findOne({
+                    _id: { $ne: tool._id },
+                    project: tool.project,
+                    toolId: candidateToolId
+                }).select('_id').lean();
 
-        if (oldToolId !== newToolId) {
-            tool.toolId = newToolId;
-            tool.qrLink = newQrLink;
+                if (!conflict) {
+                    newToolId = candidateToolId;
+                    updateSet.toolId = newToolId;
+                    updateSet.qrLink = ToolIdGenerator.generateQrLink(newToolId);
+                    tool.toolId = newToolId;
+                    tool.qrLink = updateSet.qrLink;
+                    idSyncList.push({ toolId: tool._id, oldToolId, newToolId });
+                } else {
+                    console.warn(`[BulkEdit] Preserving existing toolId ${oldToolId} due to collision with ${candidateToolId}`);
+                }
+            }
         }
 
-        snapshots.push({
-            toolId: tool.toolId || tool._id.toString(),
-            _id: tool._id,
-            oldValues,
-            newValues
+        if (updates.validityPeriod !== undefined || updates.validation !== undefined || updates.dateOfSupply !== undefined || updates.validationStartDate !== undefined || !tool.nextInspectionDueDate) {
+            const nextDueDate = computeToolExpiryDate(tool);
+            tool.nextInspectionDueDate = nextDueDate;
+            updateSet.nextInspectionDueDate = nextDueDate;
+        }
+
+        bulkOps.push({
+            updateOne: {
+                filter: { _id: tool._id },
+                update: { $set: updateSet }
+            }
         });
 
-        await tool.save();
-
-        if (oldToolId && oldToolId !== newToolId) {
-            await syncToolIdReferences(tool._id, oldToolId, newToolId);
+        if (snapshots.length < 200) {
+            snapshots.push({
+                toolId: newToolId || oldToolId,
+                _id: tool._id,
+                oldValues,
+                newValues
+            });
         }
+    }
+
+    // Execute updates in batches of 500 for lightning-fast, failure-safe execution
+    const BATCH_SIZE = 500;
+    for (let i = 0; i < bulkOps.length; i += BATCH_SIZE) {
+        const batch = bulkOps.slice(i, i + BATCH_SIZE);
+        await Tool.bulkWrite(batch, { ordered: false });
+    }
+
+    // Sync any ID references if IDs were legitimately regenerated
+    for (const item of idSyncList) {
+        await syncToolIdReferences(item.toolId, item.oldToolId, item.newToolId);
     }
 
     const auditLog = new ToolAuditLog({
@@ -1725,7 +2309,7 @@ const bulkEditTools = async ({ storeId, toolIds, filterCriteria, updates, user }
         action: 'Bulk Edit',
         store: storeId || undefined,
         affectedToolsCount: toolsToUpdate.length,
-        toolIds: targetToolIds,
+        toolIds: targetToolIds.slice(0, 1000),
         updatesApplied: updates,
         snapshots,
         remarks: `Bulk updated ${toolsToUpdate.length} tools`
@@ -1734,6 +2318,7 @@ const bulkEditTools = async ({ storeId, toolIds, filterCriteria, updates, user }
     await auditLog.save();
 
     invalidateStoreStatusCache(storeId);
+    filterOptionsCache.clear();
     return {
         count: toolsToUpdate.length,
         auditLogId: auditLog._id
@@ -2025,15 +2610,20 @@ const inspectTools = async ({ toolIds, result, action, validation, remarks = '',
             );
             if (!startDate) startDate = now;
 
-            const computedExpiry = new Date(startDate);
-            computedExpiry.setFullYear(computedExpiry.getFullYear() + years);
-
             tool.validityPeriod = cleanValidation;
+            tool.validation = cleanValidation;
             if (!tool.customFields) tool.customFields = new Map();
             if (tool.customFields.set) {
                 tool.customFields.set('validation', cleanValidation);
                 tool.customFields.set('validityPeriod', cleanValidation);
             }
+
+            const computedExpiry = computeToolExpiryDate({
+                validationStartDate: now,
+                dateOfSupply: startDate,
+                validityPeriod: cleanValidation,
+                customFields: tool.customFields
+            });
 
             tool.lastInspectionDate = now;
             tool.nextInspectionDueDate = computedExpiry;
@@ -2192,6 +2782,66 @@ const getToolsByIds = async (toolIds) => {
     .lean();
 };
 
+/**
+ * [SHARED] getExpiringToolNotifications - Fetch tools that are already expired or expiring within 3 months (90 days)
+ */
+export const getExpiringToolNotifications = async (actor) => {
+    const now = new Date();
+    const threeMonthsAhead = new Date(Date.now() + 90 * 24 * 60 * 60 * 1000);
+
+    const filter = {
+        isDeleted: { $ne: true },
+        isScrapped: { $ne: true },
+        $or: [
+            { nextInspectionDueDate: { $ne: null, $lte: threeMonthsAhead } },
+            { status: 'Expired' }
+        ]
+    };
+
+    if (actor && actor.role !== 'Admin') {
+        if (actor.role === 'Vendor') {
+            const scope = await getVendorAssignedScope(actor);
+            filter.currentSite = { $in: scope.assignedStoreIds };
+        } else if (actor.stores && actor.stores.length > 0) {
+            const assignedStoreIds = actor.stores.map(s => {
+                if (!s) return null;
+                if (typeof s === 'object' && s._id) return s._id;
+                return s;
+            }).filter(Boolean);
+            if (assignedStoreIds.length > 0) {
+                filter.currentSite = { $in: assignedStoreIds };
+            }
+        }
+    }
+
+    const expiringTools = await Tool.find(filter)
+        .select('toolId toolCode description status project currentSite nextInspectionDueDate validityPeriod createdAt')
+        .populate('project', 'name projectCode')
+        .populate('currentSite', 'name location storeCode')
+        .sort({ nextInspectionDueDate: 1, createdAt: -1 })
+        .lean();
+
+    return expiringTools.map(t => {
+        const dueDate = t.nextInspectionDueDate ? new Date(t.nextInspectionDueDate) : null;
+        const diffMs = dueDate ? dueDate.getTime() - now.getTime() : -1;
+        const isExpired = diffMs <= 0 || (t.status || '').toLowerCase() === 'expired';
+        const daysRemaining = dueDate ? Math.ceil(diffMs / (1000 * 60 * 60 * 24)) : 0;
+        const daysOverdue = isExpired ? Math.abs(daysRemaining) : 0;
+        const hoursRemaining = dueDate ? Math.ceil(diffMs / (1000 * 60 * 60)) : 0;
+
+        return {
+            ...t,
+            dueDate,
+            diffMs,
+            isExpired,
+            isExpiringSoon: !isExpired && diffMs <= 90 * 24 * 60 * 60 * 1000,
+            daysRemaining,
+            daysOverdue,
+            hoursRemaining
+        };
+    });
+};
+
 export const toolService = {
     // [SHARED] Store Inventory & Listing
     getToolsByStoreId,
@@ -2199,6 +2849,7 @@ export const toolService = {
     getToolById,
     getToolFilterOptions,
     invalidateStoreStatusCache,
+    getExpiringToolNotifications,
 
     // [APP] Mobile Batch Selection
     getToolsByIds,
@@ -2224,5 +2875,7 @@ export const toolService = {
     bulkEditTools,
     transferTools,
     inspectTools,
-    syncToolIdReferences
+    syncToolIdReferences,
+    computeToolExpiryDate,
+    normalizeValidityPeriod
 };

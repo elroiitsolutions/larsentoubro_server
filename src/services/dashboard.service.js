@@ -4,6 +4,7 @@ import { Project } from '../models/project.model.js';
 import { Store } from '../models/store.model.js';
 import { ToolMovement } from '../models/toolMovement.model.js';
 import ToolAuditLog from '../models/toolAuditLog.model.js';
+import { MissingTool } from '../models/missingTool.model.js';
 import { getVendorAssignedScope } from '../utils/vendorScope.js';
 import { triggerBackgroundChallanReconciliation } from './challan.service.js';
 
@@ -13,10 +14,36 @@ import { triggerBackgroundChallanReconciliation } from './challan.service.js';
  * Consumed by both Web Application (dashboard.service.ts) and Mobile App (dashboardService.ts).
  */
 
+// In-Memory Dashboard Cache (TTL: 45 seconds)
+const dashboardCache = new Map();
+const DASHBOARD_CACHE_TTL_MS = 45 * 1000;
+
+export const invalidateDashboardCache = () => {
+    dashboardCache.clear();
+};
+
+const getCacheKey = (filters = {}, user = null) => {
+    const userScope = user
+        ? `${user.role || ''}_${user._id || user.id || ''}_${(user.stores || []).length}_${(user.projects || []).length}`
+        : 'public';
+    return `${userScope}:${JSON.stringify(filters)}`;
+};
+
 /**
  * [SHARED] getDashboardStats - Calculate total counts, category distribution, DC/RC status, and alerts
  */
 export const getDashboardStats = async (filters = {}, user = null) => {
+    // Check in-memory cache first for sub-millisecond response
+    const bypassCache = filters.bypassCache === true || filters.bypassCache === 'true';
+    const cacheKey = getCacheKey(filters, user);
+
+    if (!bypassCache) {
+        const cached = dashboardCache.get(cacheKey);
+        if (cached && (Date.now() - cached.timestamp < DASHBOARD_CACHE_TTL_MS)) {
+            return cached.data;
+        }
+    }
+
     // Self-healing: trigger throttled background reconciliation without blocking dashboard response
     triggerBackgroundChallanReconciliation();
 
@@ -161,28 +188,54 @@ export const getDashboardStats = async (filters = {}, user = null) => {
     if (query.division) scrapQuery.division = query.division;
     if (query.hub) scrapQuery.hub = query.hub;
 
-    // 2. Fetch tools, projects, and scrap tools concurrently
+    // 2. Fetch tools, projects, and scrap tools concurrently (optimized projection)
     const [tools, allProjects, scrapCount] = await Promise.all([
         Tool.find(query)
+            .select('status manufactureDate dateOfSupply createdAt updatedAt lifeExtensionYears nextInspectionDueDate toolId description project currentSite hub')
             .populate('project', 'name projectCode division')
             .populate('currentSite', 'name location type division')
             .populate('hub', 'name location')
             .lean(),
-        Project.find(projectsFilter).lean(),
+        Project.find(projectsFilter).select('name projectCode division').lean(),
         Tool.countDocuments(scrapQuery)
-    ]);
-
-    const toolIds = tools.map(t => t._id);
-    const movementQuery = isRestrictedUser ? { tool: { $in: toolIds } } : {};
-    const auditQuery = isRestrictedUser ? { tool: { $in: toolIds } } : {};
-
-    const [movements, auditLogs] = await Promise.all([
-        ToolMovement.find(movementQuery).sort({ date: -1 }).limit(50).lean(),
-        ToolAuditLog.find(auditQuery).sort({ timestamp: -1 }).limit(20).lean()
     ]);
 
     const now = new Date();
     const norm = (s) => (s || '').toLowerCase().trim();
+    const ONE_WEEK_MS = 7 * 24 * 60 * 60 * 1000;
+    const alertCutoffTime = now.getTime() - ONE_WEEK_MS;
+    const isWithinOneWeek = (dateVal) => {
+        if (!dateVal) return false;
+        const ts = new Date(dateVal).getTime();
+        if (isNaN(ts)) return false;
+        return ts >= alertCutoffTime;
+    };
+
+    const toolIds = tools.map(t => t._id);
+    const missingToolIds = tools
+        .filter(t => norm(t.status) === 'missing')
+        .map(t => t._id);
+    const movementQuery = isRestrictedUser ? { tool: { $in: toolIds } } : {};
+    const auditQuery = isRestrictedUser ? { tool: { $in: toolIds } } : {};
+
+    const [movements, auditLogs, missingRecords] = await Promise.all([
+        ToolMovement.find(movementQuery).sort({ date: -1 }).limit(50).lean(),
+        ToolAuditLog.find(auditQuery).sort({ timestamp: -1 }).limit(20).lean(),
+        missingToolIds.length > 0
+            ? MissingTool.find({ tool: { $in: missingToolIds } })
+                .select('tool missingDate createdAt')
+                .sort({ missingDate: -1, createdAt: -1 })
+                .lean()
+            : Promise.resolve([])
+    ]);
+
+    const missingDateMap = new Map();
+    missingRecords.forEach(rec => {
+        const key = rec.tool ? rec.tool.toString() : null;
+        if (key && !missingDateMap.has(key)) {
+            missingDateMap.set(key, rec.missingDate || rec.createdAt);
+        }
+    });
 
     let totalTools = tools.length;
     let available = 0;
@@ -262,57 +315,68 @@ export const getDashboardStats = async (filters = {}, user = null) => {
         }
 
         if (isInspectionDue && st !== 'missing' && st !== 'scrap') {
-            alerts.push({
-                id: `alert-insp-${tool._id}`,
-                type: 'Inspection Due',
-                severity: 'warning',
-                title: `Inspection Required (3+ Yrs)`,
-                message: `Tool ${tool.toolId || tool.description} has reached 3-year lifespan and requires manual inspection.`,
-                toolId: tool.toolId,
-                toolDbId: tool._id,
-                date: new Date()
-            });
+            const inspAlertDate = st === 'inspection due'
+                ? (tool.updatedAt || tool.createdAt)
+                : (supplyDate
+                    ? new Date(new Date(supplyDate).getTime() + 3 * 365.25 * 24 * 60 * 60 * 1000)
+                    : (tool.updatedAt || tool.createdAt));
+
+            if (isWithinOneWeek(inspAlertDate)) {
+                const alertDateObj = new Date(inspAlertDate);
+                alerts.push({
+                    id: `alert-insp-${tool._id}`,
+                    type: 'Inspection Due',
+                    severity: 'warning',
+                    title: `Inspection Required (3+ Yrs)`,
+                    message: `Tool ${tool.toolId || tool.description} has reached 3-year lifespan and requires manual inspection.`,
+                    toolId: tool.toolId,
+                    toolDbId: tool._id,
+                    date: alertDateObj,
+                    expiresAt: new Date(alertDateObj.getTime() + ONE_WEEK_MS)
+                });
+            }
         }
         if (isExpired && st !== 'missing' && st !== 'scrap') {
-            alerts.push({
-                id: `alert-exp-${tool._id}`,
-                type: 'Expired Tool',
-                severity: 'danger',
-                title: `Validity Expired`,
-                message: `Tool ${tool.toolId || tool.description} validity period has expired.`,
-                toolId: tool.toolId,
-                toolDbId: tool._id,
-                date: new Date()
-            });
+            const expAlertDate = (tool.nextInspectionDueDate && new Date(tool.nextInspectionDueDate) < now)
+                ? new Date(tool.nextInspectionDueDate)
+                : (tool.updatedAt || tool.createdAt);
+
+            if (isWithinOneWeek(expAlertDate)) {
+                const alertDateObj = new Date(expAlertDate);
+                alerts.push({
+                    id: `alert-exp-${tool._id}`,
+                    type: 'Expired Tool',
+                    severity: 'danger',
+                    title: `Validity Expired`,
+                    message: `Tool ${tool.toolId || tool.description} validity period has expired.`,
+                    toolId: tool.toolId,
+                    toolDbId: tool._id,
+                    date: alertDateObj,
+                    expiresAt: new Date(alertDateObj.getTime() + ONE_WEEK_MS)
+                });
+            }
         }
         if (st === 'missing') {
-            const projName = tool.project?.name || tool.project?.projectCode || '';
-            const storeName = tool.currentSite?.name || '';
-            const contextStr = [projName, storeName].filter(Boolean).join(' - ');
-            alerts.push({
-                id: `alert-miss-${tool._id}`,
-                type: 'Missing Tool',
-                severity: 'danger',
-                title: `Tool Reported Missing`,
-                message: `Tool ${tool.toolId || tool.description} is flagged as missing${contextStr ? ` (${contextStr})` : ''}.`,
-                toolId: tool.toolId,
-                toolDbId: tool._id,
-                project: tool.project,
-                store: tool.currentSite,
-                date: new Date()
-            });
-        }
-        if (st.includes('repair') || st.includes('damaged')) {
-            alerts.push({
-                id: `alert-rep-${tool._id}`,
-                type: 'Damaged / Under Repair',
-                severity: 'warning',
-                title: `Tool Under Repair`,
-                message: `Tool ${tool.toolId || tool.description} is undergoing repair.`,
-                toolId: tool.toolId,
-                toolDbId: tool._id,
-                date: new Date()
-            });
+            const missAlertDate = missingDateMap.get(tool._id.toString()) || tool.updatedAt || tool.createdAt;
+            if (isWithinOneWeek(missAlertDate)) {
+                const alertDateObj = new Date(missAlertDate);
+                const projName = tool.project?.name || tool.project?.projectCode || '';
+                const storeName = tool.currentSite?.name || '';
+                const contextStr = [projName, storeName].filter(Boolean).join(' - ');
+                alerts.push({
+                    id: `alert-miss-${tool._id}`,
+                    type: 'Missing Tool',
+                    severity: 'danger',
+                    title: `Tool Reported Missing`,
+                    message: `Tool ${tool.toolId || tool.description} is flagged as missing${contextStr ? ` (${contextStr})` : ''}.`,
+                    toolId: tool.toolId,
+                    toolDbId: tool._id,
+                    project: tool.project,
+                    store: tool.currentSite,
+                    date: alertDateObj,
+                    expiresAt: new Date(alertDateObj.getTime() + ONE_WEEK_MS)
+                });
+            }
         }
     });
 
@@ -377,7 +441,7 @@ export const getDashboardStats = async (filters = {}, user = null) => {
             const stMoving = storeTools.filter(t => ['moving', 'in transit', 'transit'].includes(norm(t.status))).length;
             const stMissing = storeTools.filter(t => norm(t.status) === 'missing').length;
             const stIssued = storeTools.filter(t => ['issued', 'in use'].includes(norm(t.status))).length;
-            const stAlerts = storeTools.filter(t => ['missing', 'inspection due', 'expired', 'damaged/repair', 'damaged', 'repair'].includes(norm(t.status))).length;
+            const stAlerts = storeTools.filter(t => ['missing', 'inspection due', 'expired'].includes(norm(t.status))).length;
 
             return {
                 id: st._id.toString(),
@@ -398,7 +462,7 @@ export const getDashboardStats = async (filters = {}, user = null) => {
         const prMoving = projTools.filter(t => ['moving', 'in transit', 'transit'].includes(norm(t.status))).length;
         const prMissing = projTools.filter(t => norm(t.status) === 'missing').length;
         const prIssued = projTools.filter(t => ['issued', 'in use'].includes(norm(t.status))).length;
-        const prAlerts = projTools.filter(t => ['missing', 'inspection due', 'expired', 'damaged/repair', 'damaged', 'repair'].includes(norm(t.status))).length;
+        const prAlerts = projTools.filter(t => ['missing', 'inspection due', 'expired'].includes(norm(t.status))).length;
 
         divisionMap[divName].projects.push({
             id: proj._id.toString(),
@@ -485,6 +549,20 @@ export const getDashboardStats = async (filters = {}, user = null) => {
 
     activityFeed.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
+    // Prioritize critical alerts first: Missing tools (highest critical), then Expired, then Inspection Due
+    const alertPriority = {
+        'Missing Tool': 1,
+        'Expired Tool': 2,
+        'Inspection Due': 3
+    };
+
+    alerts.sort((a, b) => {
+        const pA = alertPriority[a.type] || 99;
+        const pB = alertPriority[b.type] || 99;
+        if (pA !== pB) return pA - pB;
+        return new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime();
+    });
+
     // Filter alerts if status is explicitly requested
     let displayAlerts = alerts;
     if (status && status !== 'All') {
@@ -492,7 +570,7 @@ export const getDashboardStats = async (filters = {}, user = null) => {
         if (normStatus === 'missing') {
             displayAlerts = alerts.filter(a => a.type === 'Missing Tool');
         } else if (normStatus.includes('repair') || normStatus.includes('damaged')) {
-            displayAlerts = alerts.filter(a => a.type === 'Damaged / Under Repair');
+            displayAlerts = [];
         } else if (normStatus === 'inspection due') {
             displayAlerts = alerts.filter(a => a.type === 'Inspection Due');
         } else if (normStatus === 'expired') {
@@ -501,6 +579,10 @@ export const getDashboardStats = async (filters = {}, user = null) => {
             displayAlerts = [];
         }
     }
+
+    // Ensure all critical alerts (e.g. Missing tools) are preserved and never truncated
+    const missingAlertCount = displayAlerts.filter(a => a.type === 'Missing Tool').length;
+    const alertLimit = Math.max(25, missingAlertCount + 15);
 
     return {
         summaryCards: {
@@ -537,12 +619,24 @@ export const getDashboardStats = async (filters = {}, user = null) => {
             pendingInward,
             currentlyInTransit: inTransit
         },
-        alerts: displayAlerts.slice(0, 15),
+        alerts: displayAlerts.slice(0, alertLimit),
         recentActivity: activityFeed.slice(0, 15)
     };
+
+    // Store in memory cache
+    dashboardCache.set(cacheKey, { timestamp: Date.now(), data: result });
+    if (dashboardCache.size > 100) {
+        const oldestKey = dashboardCache.keys().next().value;
+        if (oldestKey) dashboardCache.delete(oldestKey);
+    }
+
+    return result;
 };
 
 export const extendToolLife = async (toolId, payload = {}) => {
+    // Invalidate cached dashboard stats immediately on tool status modification
+    invalidateDashboardCache();
+
     const { extensionYears = 1, inspectorName = 'Inspector', remarks = '' } = payload;
     
     let tool = null;
@@ -590,5 +684,6 @@ export const extendToolLife = async (toolId, payload = {}) => {
 
 export default {
     getDashboardStats,
-    extendToolLife
+    extendToolLife,
+    invalidateDashboardCache
 };
