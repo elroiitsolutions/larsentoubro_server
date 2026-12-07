@@ -285,6 +285,7 @@ export const updateGuestUser = async (id, data, actor) => {
             if (d > new Date() && guestUser.status === 'Expired') {
                 guestUser.status = 'Active';
             }
+            guestUser.notificationStatus = 'None';
         }
     }
 
@@ -403,7 +404,7 @@ export const extendGuestUserAccess = async (id, durationKey, actor, customDate) 
 
     guestUser.expiresAt = newExpiresAt;
     guestUser.status = 'Active';
-    guestUser.notificationStatus = 'Confirmed';
+    guestUser.notificationStatus = 'None';
     guestUser.rejectionReason = '';
     guestUser.totalDurationDays = (guestUser.totalDurationDays || 15) + days;
 
@@ -422,7 +423,7 @@ export const extendGuestUserAccess = async (id, durationKey, actor, customDate) 
 /**
  * Rejects extension request and marks guest account expired.
  */
-export const rejectGuestUserExtension = async (id, reason = '', actor) => {
+export const rejectGuestUserExtension = async (id, reason = '', actor, immediate = false) => {
     const guestUser = await GuestUser.findById(id);
     if (!guestUser) {
         const error = new Error('Guest user not found.');
@@ -430,14 +431,31 @@ export const rejectGuestUserExtension = async (id, reason = '', actor) => {
         throw error;
     }
 
-    guestUser.status = 'Expired';
-    guestUser.notificationStatus = 'Rejected';
-    guestUser.rejectionReason = reason || 'Extension rejected by administrator';
+    const now = new Date();
+    const isPastExpiry = new Date(guestUser.expiresAt) <= now;
+
+    // Natural expiration vs immediate revocation:
+    // If immediate is requested or validity has already expired, mark Expired immediately.
+    // Otherwise, decline the extension but preserve remaining active validity until scheduled expiresAt.
+    if (immediate || isPastExpiry) {
+        guestUser.status = 'Expired';
+        guestUser.notificationStatus = 'Expired';
+    } else {
+        guestUser.status = 'Active';
+        guestUser.notificationStatus = 'Rejected';
+    }
+
+    guestUser.rejectionReason = reason || (immediate || isPastExpiry
+        ? 'Account access expired/revoked by administrator'
+        : 'Extension declined by administrator - access remains valid until scheduled validity end');
+
     await guestUser.save();
 
-    await logAudit(actor, 'GUEST_USER_REJECTED', {
+    await logAudit(actor, immediate ? 'GUEST_USER_REVOKED_IMMEDIATELY' : 'GUEST_USER_EXTENSION_DECLINED', {
         guestId: guestUser._id,
-        reason: guestUser.rejectionReason
+        reason: guestUser.rejectionReason,
+        status: guestUser.status,
+        expiresAt: guestUser.expiresAt
     });
 
     return guestUser;
@@ -452,8 +470,8 @@ export const getExpiringGuestNotifications = async (actor) => {
 
     const filter = {
         status: 'Active',
-        expiresAt: { $lte: in48Hours },
-        notificationStatus: { $ne: 'Confirmed' }
+        expiresAt: { $gt: now, $lte: in48Hours },
+        notificationStatus: { $ne: 'Rejected' }
     };
 
     if (actor && actor.role !== 'Admin') {

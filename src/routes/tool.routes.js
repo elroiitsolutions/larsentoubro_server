@@ -22,9 +22,10 @@ import {
     inspectTools,
     getToolsByIds,
     streamDeleteJobProgress,
-    getDeleteJobStatus
+    getDeleteJobStatus,
+    getExpiringToolNotifications
 } from '../controllers/tool.controller.js';
-import { authenticate, requireAdmin, requireInspectionPermission, restrictInspectionUser } from '../middleware/auth.middleware.js';
+import { authenticate, requireAdmin, requirePagePermission, requireInspectionPermission, restrictInspectionUser } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
 
@@ -70,6 +71,11 @@ router.post('/batch-get', getToolsByIds);
 router.get('/lookup-validity', lookupToolValidity);
 
 /**
+ * [SHARED] GET /api/tools/expiring-notifications - List expired tools and tools expiring within 3 months for notifications
+ */
+router.get('/expiring-notifications', getExpiringToolNotifications);
+
+/**
  * [SHARED] POST /api/tools/inspect - Submit third-party statutory inspection update
  */
 router.post('/inspect', requireInspectionPermission, inspectTools);
@@ -81,7 +87,7 @@ router.post('/inspect', requireInspectionPermission, inspectTools);
 /**
  * [SHARED] GET /api/tools/trash - List soft-deleted tools in trash
  */
-router.get('/trash', requireAdmin, getDeletedTools);
+router.get('/trash', requirePagePermission('/trash'), getDeletedTools);
 
 /**
  * [SHARED] GET /api/tools/scrap - List scrapped tools register
@@ -116,12 +122,12 @@ router.post('/bulk-delete', requireAdmin, bulkDeleteTools);
 /**
  * [SHARED] POST /api/tools/bulk-restore - Restore multiple tools from trash
  */
-router.post('/bulk-restore', requireAdmin, bulkRestoreTools);
+router.post('/bulk-restore', requirePagePermission('/trash'), bulkRestoreTools);
 
 /**
  * [SHARED] POST /api/tools/bulk-permanent-delete - Permanently purge multiple tools from database
  */
-router.post('/bulk-permanent-delete', requireAdmin, bulkPermanentDeleteTools);
+router.post('/bulk-permanent-delete', requirePagePermission('/trash'), bulkPermanentDeleteTools);
 
 /**
  * [SHARED] POST /api/tools/bulk-edit - Apply bulk updates to common tool attributes
@@ -150,12 +156,12 @@ router.get('/delete-jobs/:jobId/status', requireAdmin, getDeleteJobStatus);
 /**
  * [SHARED] POST /api/tools/:toolId/restore - Restore single tool from trash
  */
-router.post('/:toolId/restore', requireAdmin, restoreToolById);
+router.post('/:toolId/restore', requirePagePermission('/trash'), restoreToolById);
 
 /**
  * [SHARED] DELETE /api/tools/:toolId/permanent - Permanently purge single tool
  */
-router.delete('/:toolId/permanent', requireAdmin, permanentDeleteToolById);
+router.delete('/:toolId/permanent', requirePagePermission('/trash'), permanentDeleteToolById);
 
 /**
  * [SHARED] GET /api/tools/:toolId - Get full tool record by ID

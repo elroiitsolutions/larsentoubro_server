@@ -52,10 +52,24 @@ const enforceSubuserHierarchy = async (user) => {
             return user;
         }
 
+        const PAGE_ALIAS_TO_CANONICAL = {
+            '/challans/history': '/challans',
+            '/tools/scrap': '/scrap',
+            '/tools/trash': '/trash',
+            '/settings/reports': '/reports',
+        };
+        const normalizePages = (pages = []) =>
+            (Array.isArray(pages) ? pages : []).map((p) => PAGE_ALIAS_TO_CANONICAL[p] || p);
+
         const parentAllowedPages = parent.role === 'Admin'
-            ? ['/qr-scanner', '/dashboard', '/projects', '/stores', '/tools', '/users', '/settings', '/challans', '/profiles']
-            : (parent.allowedPages || []);
-        user.allowedPages = (user.allowedPages || []).filter(p => parentAllowedPages.includes(p));
+            ? ['/qr-scanner', '/scanner', '/dashboard', '/projects', '/stores', '/tools', '/challans', '/scrap', '/profiles', '/trash', '/reports', '/settings']
+            : normalizePages(parent.allowedPages || []);
+        user.allowedPages = normalizePages(user.allowedPages || []).filter(
+            p => p !== '/users' && (p === '/qr-scanner' || p === '/scanner' || parentAllowedPages.includes(p))
+        );
+        if (!user.allowedPages.includes('/qr-scanner')) {
+            user.allowedPages.unshift('/qr-scanner');
+        }
 
         if (parent.role !== 'Admin') {
             const parentProjIds = (parent.projects || []).map(p => String(p._id || p));
@@ -317,9 +331,14 @@ export const requirePagePermission = (pagePrefix) => {
         if (req.user.role === 'Admin') {
             return next();
         }
-        // Vendor users have access to assigned Projects, Stores, and Tools (/projects, /stores, /tools)
+        // QR Scanner is always permitted to all authenticated users
+        if (pagePrefix === "/qr-scanner" || pagePrefix === "/scanner") {
+            return next();
+        }
+
+        // Vendor users have access to assigned Projects, Stores, Tools, and QR Scanner
         if (req.user.role === 'Vendor') {
-            if (pagePrefix === "/projects" || pagePrefix === "/stores" || pagePrefix === "/tools") {
+            if (pagePrefix === "/projects" || pagePrefix === "/stores" || pagePrefix === "/tools" || pagePrefix === "/qr-scanner" || pagePrefix === "/scanner") {
                 return next();
             }
             return res.status(403).json({
@@ -327,12 +346,18 @@ export const requirePagePermission = (pagePrefix) => {
                 message: "Access denied. Vendor access is restricted to assigned Delivery Challan modules."
             });
         }
-        // Normal users must have the pagePrefix in their allowedPages array
+        // Normal users must have the pagePrefix in their allowedPages array (including aliases)
+        const PAGE_ALIAS_MAP = {
+            '/challans': ['/challans', '/challans/history'],
+            '/scrap': ['/scrap', '/tools/scrap'],
+            '/trash': ['/trash', '/tools/trash'],
+            '/reports': ['/reports', '/settings/reports'],
+            '/stores': ['/stores', '/tools', '/projects'],
+            '/tools': ['/tools', '/stores', '/projects'],
+        };
         const allowed = req.user.allowedPages || [];
-        if (pagePrefix === "/stores" && (allowed.includes("/stores") || allowed.includes("/tools"))) {
-            return next();
-        }
-        if (!allowed.includes(pagePrefix)) {
+        const candidates = PAGE_ALIAS_MAP[pagePrefix] || [pagePrefix];
+        if (!candidates.some((p) => allowed.includes(p))) {
             return res.status(403).json({
                 success: false,
                 message: `Access denied. You do not have permission to view or interact with ${pagePrefix}.`

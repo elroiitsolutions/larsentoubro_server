@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { createForm, getForms, getFormBySlug, submitForm } from '../controllers/form.controller.js';
-import { authenticate, requireAdmin } from '../middleware/auth.middleware.js';
+import { authenticate, requirePagePermission } from '../middleware/auth.middleware.js';
 
 const router = Router();
 
@@ -17,9 +17,9 @@ const router = Router();
 router.get('/', getForms);
 
 /**
- * [SHARED] POST /api/forms - Create/publish a new dynamic form definition (Admin only)
+ * [SHARED] POST /api/forms - Create/publish a new dynamic form definition
  */
-router.post('/', authenticate, requireAdmin, createForm);
+router.post('/', authenticate, requirePagePermission('/settings'), createForm);
 
 /**
  * [SHARED] GET /api/forms/:slug - Fetch form schema/fields by form slug

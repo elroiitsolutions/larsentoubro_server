@@ -1485,9 +1485,7 @@ export const generateLoginReportExportBuffer = async (format = 'excel', params =
         { header: 'Action Timestamp', key: 'approvedAt', width: 22 },
         { header: 'Rejection Reason', key: 'rejectionReason', width: 30 },
         { header: 'Logout Time', key: 'logoutAt', width: 22 },
-        { header: 'Session Duration', key: 'sessionDuration', width: 18 },
-        { header: 'Device & Browser', key: 'deviceInfo', width: 26 },
-        { header: 'IP Address', key: 'ipAddress', width: 18 }
+        { header: 'Session Duration', key: 'sessionDuration', width: 18 }
     ];
 
     const formatDuration = (seconds) => {
@@ -1510,9 +1508,7 @@ export const generateLoginReportExportBuffer = async (format = 'excel', params =
             approvedAt: log.approvedAt ? new Date(log.approvedAt).toLocaleString('en-IN') : '-',
             rejectionReason: log.rejectionReason || '-',
             logoutAt: log.logoutAt ? new Date(log.logoutAt).toLocaleString('en-IN') : '-',
-            sessionDuration: formatDuration(log.sessionDuration),
-            deviceInfo: log.deviceInfo || log.userAgent || 'Unknown Device',
-            ipAddress: log.ipAddress || '-'
+            sessionDuration: formatDuration(log.sessionDuration)
         });
     });
 

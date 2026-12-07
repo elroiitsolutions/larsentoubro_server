@@ -76,11 +76,13 @@ export const extendGuestUser = async (req, res, next) => {
 
 export const rejectGuestUser = async (req, res, next) => {
     try {
-        const { reason } = req.body;
-        const rejected = await guestUserService.rejectGuestUserExtension(req.params.id, reason, req.user);
+        const { reason, immediate } = req.body || {};
+        const rejected = await guestUserService.rejectGuestUserExtension(req.params.id, reason, req.user, Boolean(immediate));
         res.status(200).json({
             success: true,
-            message: 'Guest extension request rejected. Account is now expired.',
+            message: rejected.status === 'Expired'
+                ? 'Guest account access has been expired.'
+                : 'Extension declined. Guest account remains active until scheduled validity ends.',
             data: rejected
         });
     } catch (error) {

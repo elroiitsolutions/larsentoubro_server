@@ -1,4 +1,6 @@
 import { Project } from '../models/project.model.js';
+import { Store } from '../models/store.model.js';
+import { User } from '../models/user.model.js';
 
 /**
  * [SHARED] Project Service
@@ -55,7 +57,15 @@ const updateProject = async (id, updateData) => {
 };
 
 const deleteProject = async (id) => {
-    return await Project.findByIdAndDelete(id);
+    const deleted = await Project.findByIdAndDelete(id);
+    if (deleted) {
+        await Store.deleteMany({ project: id });
+        await User.updateMany(
+            { projects: id },
+            { $pull: { projects: id } }
+        );
+    }
+    return deleted;
 };
 
 export const projectService = {

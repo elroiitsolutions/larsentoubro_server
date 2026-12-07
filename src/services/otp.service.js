@@ -33,7 +33,7 @@ const generateUserToken = (user) => {
             stores: user.stores || []
         },
         env.JWT_SECRET,
-        { expiresIn: '1d' }
+        { expiresIn: '30d' }
     );
 };
 
@@ -312,17 +312,21 @@ export const verifyOtp = async (email, otpCode, reqMeta = {}) => {
             vendorCode: account.vendorCode,
             contactPerson: account.contactPerson,
             gstNumber: account.gstNumber,
-            allowedPages: account.allowedPages || ['/projects', '/stores', '/tools'],
+            allowedPages: account.allowedPages && account.allowedPages.length > 0
+                ? (account.allowedPages.includes('/qr-scanner') ? account.allowedPages : ['/qr-scanner', ...account.allowedPages])
+                : ['/qr-scanner', '/projects', '/stores', '/tools'],
             projects: account.projects || [],
             stores: account.stores || []
         };
     } else {
         const raw = account.toObject();
         delete raw.password;
+        const rawPages = account.allowedPages || ['/dashboard', '/projects', '/stores'];
+        const userPages = rawPages.includes('/qr-scanner') ? rawPages : ['/qr-scanner', ...rawPages];
         userObj = {
             ...raw,
             id: account._id.toString(),
-            allowedPages: account.allowedPages || ['/dashboard', '/projects', '/stores'],
+            allowedPages: userPages,
             canCreateUser: Boolean(account.role === 'Admin' || account.canCreateUser),
             hasInspectionAccess: Boolean(account.role === 'Admin' || account.hasInspectionAccess),
             projects: account.projects || [],

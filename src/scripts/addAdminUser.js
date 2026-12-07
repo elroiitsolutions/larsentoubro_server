@@ -19,15 +19,19 @@ async function addAdmin() {
         const storeIds = allStores.map(s => s._id);
 
         const allowedPages = [
+            '/qr-scanner',
+            '/scanner',
             '/dashboard',
             '/projects',
             '/stores',
             '/tools',
-            '/users',
-            '/settings',
             '/challans',
+            '/scrap',
             '/profiles',
-            '/qr-scanner'
+            '/trash',
+            '/reports',
+            '/users',
+            '/settings'
         ];
 
         const defaultPassword = 'Admin@123';
