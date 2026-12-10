@@ -5,9 +5,10 @@ import { Tool } from '../models/tool.model.js';
 /**
  * Helper to extract initials from words in a string.
  * Rule:
- * 1. Split string by whitespace into space-separated groups.
- * 2. For each group: if it contains a hyphen ('-'), take only the text before the first hyphen.
- * 3. Extract the first character of each valid group.
+ * 1. Only actual spaces act as word boundaries.
+ * 2. Special characters, symbols, underscores (_), hyphens (-), commas (,), slashes (/), etc.
+ *    are ignored without removing spaces around them, so they never act as word boundaries.
+ * 3. Extract the first character of each space-separated word.
  *
  * @param {string} str
  * @param {boolean} ignoreZero - If true, standalone '0' tokens are ignored (default: true).
@@ -18,25 +19,80 @@ function getWordInitials(str, ignoreZero = true) {
     const trimmed = str.trim().toUpperCase();
     if (!trimmed) return '';
 
-    // Split string into space-separated words/groups
-    const spaceTokens = trimmed.split(/\s+/).filter(Boolean);
+    // Remove symbols/special characters while preserving spaces,
+    // so only actual spaces act as word boundaries.
+    const sanitized = trimmed.replace(/[^A-Z0-9\s]/g, '');
+    if (!sanitized) return '';
 
-    // For each group, take only text before the first '-'
-    const processedTokens = spaceTokens.map(token => {
-        const beforeHyphen = token.split('-')[0];
-        return beforeHyphen.split(/[,_\/]+/).filter(Boolean);
-    }).flat();
+    // Split strictly on remaining actual spaces between words
+    const spaceTokens = sanitized.split(/\s+/).filter(Boolean);
 
     // Filter standalone '0' tokens if ignoreZero is true
-    const validTokens = ignoreZero ? processedTokens.filter(t => t !== '0') : processedTokens;
+    const validTokens = ignoreZero ? spaceTokens.filter(t => t !== '0') : spaceTokens;
 
     return validTokens.map(t => t[0]).join('');
 }
 
+const CAPACITY_UNIT_MAP = new Map([
+    ['K', 'KG'],
+    ['KG', 'KG'],
+    ['KGS', 'KG'],
+    ['KILO', 'KG'],
+    ['KILOS', 'KG'],
+    ['KILOGRAM', 'KG'],
+    ['KILOGRAMS', 'KG'],
+    ['T', 'T'],
+    ['TN', 'T'],
+    ['TNS', 'T'],
+    ['TON', 'T'],
+    ['TONS', 'T'],
+    ['TONNE', 'T'],
+    ['TONNES', 'T'],
+    ['MT', 'T'],
+    ['MTON', 'T'],
+    ['MTONS', 'T'],
+    ['METRICTON', 'T'],
+    ['METRICTONS', 'T'],
+    ['METRICTONNE', 'T'],
+    ['METRICTONNES', 'T'],
+    ['G', 'GM'],
+    ['GM', 'GM'],
+    ['GMS', 'GM'],
+    ['GRAM', 'GM'],
+    ['GRAMS', 'GM'],
+    ['GRAMME', 'GM'],
+    ['GRAMMES', 'GM'],
+    ['M', 'M'],
+    ['MTR', 'M'],
+    ['MTRS', 'M'],
+    ['METER', 'M'],
+    ['METERS', 'M'],
+    ['METRE', 'M'],
+    ['METRES', 'M'],
+    ['MM', 'MM'],
+    ['MILLIMETER', 'MM'],
+    ['MILLIMETERS', 'MM'],
+    ['MILLIMETRE', 'MM'],
+    ['MILLIMETRES', 'MM'],
+    ['CM', 'CM'],
+    ['CENTIMETER', 'CM'],
+    ['CENTIMETERS', 'CM'],
+    ['CENTIMETRE', 'CM'],
+    ['CENTIMETRES', 'CM'],
+    ['L', 'L'],
+    ['LT', 'L'],
+    ['LTR', 'L'],
+    ['LTRS', 'L'],
+    ['LITER', 'L'],
+    ['LITERS', 'L'],
+    ['LITRE', 'L'],
+    ['LITRES', 'L'],
+]);
+
 class ToolIdGenerator {
     /**
      * Section 2: Description Code
-     * Take initials only from words before the first "-". Ignore "-" and everything after it.
+     * Extract only the first letter of each space-separated word; special chars are ignored.
      */
     static generateDescriptionCode(description) {
         return getWordInitials(description);
@@ -44,7 +100,7 @@ class ToolIdGenerator {
 
     /**
      * Section 3: Metal Code
-     * Take initials only from words before the first "-". Ignore "-" and everything after it.
+     * Extract only the first letter of each space-separated word; special chars are ignored.
      */
     static generateMetalCode(metalType) {
         return getWordInitials(metalType);
@@ -52,7 +108,7 @@ class ToolIdGenerator {
 
     /**
      * Section 4: Tool Variant Code
-     * Take initials only from words before the first "-", preserving all digits including '0'.
+     * Extract only the first letter of each space-separated word, preserving standalone '0'.
      */
     static generateVariantCode(toolVariant) {
         return getWordInitials(toolVariant, false);
@@ -60,44 +116,43 @@ class ToolIdGenerator {
 
     /**
      * Section 5: Capacity & Safe Working Load Code
-     * Handles capacity / safe working load formatting.
-     * Distinguishes between numeric values with leading zeros (e.g. "005" -> "5")
-     * and space-separated digits (e.g. "0 0 5" -> "005").
+     * Preserves numeric value and normalizes units into standard format
+     * (e.g., "5kg" / "5 KG" / "5 K G" -> "5KG"; "5 t" / "5 Ton" / "5 TON" -> "5T").
+     * Still distinguishes spaced digits ("0 0 5" -> "005") from leading zeros ("005" -> "5").
      */
     static generateCapacityCode(capacity) {
         if (capacity === null || capacity === undefined) return '';
         const str = String(capacity).trim();
         if (!str) return '';
 
-        // Extract optional unit suffix (e.g. 'T', 'Tonnes', 'K', 'Kg', 'M', etc.)
+        // Extract optional trailing unit (supports spaced/dotted forms like 'K G', 'k.g.', 'Ton', 'TON')
         let unit = '';
-        const unitMatch = str.match(/([a-zA-Z]+)\s*$/);
+        let numSection = str;
+        const unitMatch = str.match(/([a-zA-Z][a-zA-Z\s.]*)$/);
         if (unitMatch) {
-            const rawUnit = unitMatch[1].toUpperCase();
-            if (rawUnit.startsWith('T')) unit = 'T';
-            else if (rawUnit.startsWith('K')) unit = 'K';
-            else if (rawUnit.startsWith('M')) unit = 'M';
-            else unit = rawUnit[0];
+            const rawUnit = unitMatch[1].replace(/[^a-zA-Z]/g, '').toUpperCase();
+            if (rawUnit) {
+                unit = CAPACITY_UNIT_MAP.get(rawUnit) || rawUnit;
+            }
+            numSection = str.slice(0, unitMatch.index).trim();
         }
 
-        // Isolate the numeric portion
-        const numPartRaw = str.replace(/[a-zA-Z]/g, '').trim();
+        // Isolate numeric portion (digits, decimal dot, and internal spaces)
+        const numPartRaw = numSection.replace(/[^0-9.\s]/g, '').trim();
+        if (!numPartRaw) return unit;
 
         // Check if there are spaces between digits (e.g. "0 0 5", "0 5 0", "1 0 0")
         const hasSpacedDigits = /\d\s+\d/.test(numPartRaw);
+        const cleanedDigits = numPartRaw.replace(/\s+/g, '');
+        if (!cleanedDigits) return unit;
 
         if (hasSpacedDigits) {
-            // Preserve all digits by removing spaces between them (e.g. "0 0 5" -> "005")
-            const cleanedDigits = numPartRaw.replace(/\s+/g, '');
             return `${cleanedDigits}${unit}`;
-        } else {
-            // Standard numeric format (e.g. "005", "05", "5", "50", "100")
-            // Remove unnecessary leading zeros without removing meaningful zeros
-            const cleanedDigits = numPartRaw.replace(/\s+/g, '');
-            if (!cleanedDigits) return unit;
-            const normalized = cleanedDigits.replace(/^0+(?=\d)/, '');
-            return `${normalized}${unit}`;
         }
+
+        // Remove unnecessary leading zeros without removing meaningful zeros
+        const normalized = cleanedDigits.replace(/^0+(?=\d)/, '');
+        return `${normalized}${unit}`;
     }
 
     static generateSafeWorkingLoadCode(swl) {
