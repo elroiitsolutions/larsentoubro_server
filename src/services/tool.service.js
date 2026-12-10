@@ -1,6 +1,7 @@
 
 import mongoose from 'mongoose';
 import { Tool } from '../models/tool.model.js';
+import { Store } from '../models/store.model.js';
 import { Counter } from '../models/counter.model.js';
 import ToolAuditLog from '../models/toolAuditLog.model.js';
 import { ToolMovement } from '../models/toolMovement.model.js';
@@ -111,7 +112,7 @@ const buildTokenCondition = (tok) => {
     return conds;
 };
 
-const applyAdvancedFilters = (query, params) => {
+const applyAdvancedFilters = async (query, params) => {
     if (params.search && String(params.search).trim()) {
         if (!query.$and) query.$and = [];
         const rawSearch = String(params.search).trim();
@@ -166,17 +167,19 @@ const applyAdvancedFilters = (query, params) => {
             query.status = { $in: ['Repair', 'Under Repair', 'Damaged/Repair'] };
         } else {
             const escapedStat = strStatus.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            query.status = { $regex: `^${escapedStat}$`, $options: 'i' };
+            query.status = { $regex: escapedStat, $options: 'i' };
         }
     }
 
     const printVal = params.printStatus || params.isPrinted;
     if (printVal && printVal !== 'All' && String(printVal).trim()) {
         const strVal = String(printVal).trim().toLowerCase();
-        if (strVal === 'printed' || strVal === 'true') {
-            query.isPrinted = true;
-        } else if (strVal === 'not printed' || strVal === 'unprinted' || strVal === 'unprint' || strVal === 'false') {
+        if ('not printed'.startsWith(strVal) || 'unprinted'.startsWith(strVal) || strVal === 'unprint' || strVal === 'false' || strVal === 'no') {
             query.isPrinted = { $ne: true };
+        } else if ('printed'.startsWith(strVal) || strVal === 'true' || strVal === 'yes') {
+            query.isPrinted = true;
+        } else {
+            query._id = { $in: [] };
         }
     }
 
@@ -341,8 +344,28 @@ const applyAdvancedFilters = (query, params) => {
         ];
     }
 
+    if (params.currentSite && params.currentSite !== 'All' && String(params.currentSite).trim()) {
+        const escapedSite = String(params.currentSite).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const matchingStores = await Store.find({
+            $or: [
+                { name: { $regex: escapedSite, $options: 'i' } },
+                { location: { $regex: escapedSite, $options: 'i' } }
+            ]
+        }).select('_id').lean();
+        const matchingStoreIds = matchingStores.map(s => s._id);
+        if (!query.$and) query.$and = [];
+        query.$and.push({
+            $or: [
+                ...(matchingStoreIds.length > 0 ? [
+                    { currentSite: { $in: matchingStoreIds } },
+                    { store: { $in: matchingStoreIds } }
+                ] : []),
+                { storeName: { $regex: escapedSite, $options: 'i' } }
+            ]
+        });
+    }
+
     for (const field of filterFields) {
-        if (field === 'toolType' && query.toolType) continue;
         if (field === 'status' && query.status) continue;
         const val = params[field];
         if (val && val !== 'All' && String(val).trim() !== '' && val !== undefined) {
@@ -572,7 +595,7 @@ const getToolsByStoreId = async (storeId, params = {}) => {
         }
     }
 
-    applyAdvancedFilters(query, params);
+    await applyAdvancedFilters(query, params);
 
     // Non-blocking background reconciliation (never halts interactive search/refresh request)
     triggerBackgroundReconciliation();
@@ -1943,7 +1966,7 @@ const exportToolsByStoreId = async (storeId, params = {}) => {
     }
 
     if (exportScope === 'filtered') {
-        applyAdvancedFilters(query, params);
+        await applyAdvancedFilters(query, params);
     }
 
     const sort = {};
