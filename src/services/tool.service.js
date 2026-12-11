@@ -805,6 +805,25 @@ const getToolsByStoreId = async (storeId, params = {}) => {
     };
 };
 
+const TOOL_FIELD_ALIASES = {
+    name: 'description',
+    make: 'makeYear',
+    safe_working_load: 'safeWorkingLoad',
+    purchaser_name: 'purchaserName',
+    supplier_code: 'supplierCode',
+    date_of_supply: 'dateOfSupply',
+    tool_type: 'toolType',
+    metal_type: 'metalType',
+    tool_varient: 'toolVariant',
+    tool_variant: 'toolVariant',
+    purchaser_contact: 'purchaserContact',
+    job_code: 'jobCode',
+    job_description: 'jobDescription',
+    item_code: 'toolCode',
+    itemCode: 'toolCode',
+    validation: 'validityPeriod'
+};
+
 const processToolData = (toolData) => {
     const cleanInput = stripDangerousKeys(toolData, [
         'isDeleted', 'isScrapped', 'isDisposed', 'isPrinted',
@@ -817,11 +836,14 @@ const processToolData = (toolData) => {
     const customFields = {};
     const corePaths = Object.keys(Tool.schema.paths);
 
-    for (const key of Object.keys(cleanInput)) {
-        if (corePaths.includes(key)) {
-            data[key] = cleanInput[key];
+    for (const rawKey of Object.keys(cleanInput)) {
+        const mappedKey = TOOL_FIELD_ALIASES[rawKey] || rawKey;
+        if (corePaths.includes(mappedKey)) {
+            if (data[mappedKey] === undefined || rawKey === mappedKey) {
+                data[mappedKey] = cleanInput[rawKey];
+            }
         } else {
-            customFields[key] = cleanInput[key];
+            customFields[rawKey] = cleanInput[rawKey];
         }
     }
 
