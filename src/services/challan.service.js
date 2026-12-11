@@ -12,6 +12,10 @@ import { User } from '../models/user.model.js';
 import * as vendorService from './vendor.service.js';
 import * as profileService from './profile.service.js';
 
+const clearDashboardCache = () => {
+    import('./dashboard.service.js').then((m) => m.invalidateDashboardCache?.()).catch(() => {});
+};
+
 /**
  * [SHARED] & [APP] Challan Service
  * Business logic, counter allocation, tool movement tracking, and audit logging for Delivery, Return, and Scrap Challans.
@@ -244,6 +248,7 @@ export const createStoreTransferChallan = async (data, user = {}, session = null
     });
     await auditLog.save(saveOptions);
 
+    clearDashboardCache();
     return challan;
 };
 
@@ -631,6 +636,8 @@ export const createDeliveryChallan = async (data, user = {}) => {
             to: siteCode ? `Site: ${siteCode} (${vendorSnapshot.name})` : vendorSnapshot.name,
             referenceNumber: challanNumber,
             date: new Date(),
+            userId: createdBy._id,
+            userEmail: createdBy.email,
             user: createdBy.name,
             remarks: remarks || (sourceDc ? `Transferred from ${sourceDc.challanNumber} to ${challanNumber}` : `Dispatched via ${challanNumber}`)
         }));
@@ -672,6 +679,7 @@ export const createDeliveryChallan = async (data, user = {}) => {
             await vendorService.updateVendorMetrics(vendorDoc._id, { dcDelta: 1 }, session);
         }
 
+        clearDashboardCache();
         return challan;
     });
 };
@@ -879,6 +887,8 @@ export const createScrapDeliveryChallan = async (data, user = {}) => {
             to: `Scrap Dealer: ${scrapDealerSnapshot.name}`,
             referenceNumber: challanNumber,
             date: new Date(),
+            userId: createdBy._id,
+            userEmail: createdBy.email,
             user: createdBy.name,
             remarks: remarks || `Scrapped and dispatched via ${challanNumber}`
         }));
@@ -899,6 +909,7 @@ export const createScrapDeliveryChallan = async (data, user = {}) => {
         // Update profile metrics
         await profileService.updateProfileMetrics(scrapDealer._id, { dcDelta: 1, scrapDelta: items.length }, session);
 
+        clearDashboardCache();
         return challan;
     });
 };
@@ -1147,6 +1158,8 @@ export const createReturnChallan = async (data, user = {}) => {
                     to: 'Store',
                     referenceNumber: challanNumber,
                     date: new Date(),
+                    userId: createdBy._id,
+                    userEmail: createdBy.email,
                     user: createdBy.name,
                     remarks: item.remarks || `Returned via ${challanNumber}`
                 };
@@ -1199,6 +1212,8 @@ export const createReturnChallan = async (data, user = {}) => {
                     to: 'Missing',
                     referenceNumber: challanNumber,
                     date: new Date(),
+                    userId: createdBy._id,
+                    userEmail: createdBy.email,
                     user: createdBy.name,
                     remarks: item.remarks || `Flagged as missing on return ${challanNumber}`
                 };
@@ -1248,6 +1263,7 @@ export const createReturnChallan = async (data, user = {}) => {
             missingDelta: missingItems.length
         }, session);
 
+        clearDashboardCache();
         return challan;
     });
 };
@@ -1833,6 +1849,8 @@ export const cancelDeliveryChallan = async (id, reason = '', user = {}) => {
             to: 'Store',
             referenceNumber: challan.challanNumber,
             date: new Date(),
+            userId: createdBy._id,
+            userEmail: createdBy.email,
             user: createdBy.name,
             remarks: reason || `Cancelled Delivery Challan ${challan.challanNumber}`
         }));
@@ -1850,6 +1868,7 @@ export const cancelDeliveryChallan = async (id, reason = '', user = {}) => {
         }
     }
 
+    clearDashboardCache();
     return challan;
 };
 

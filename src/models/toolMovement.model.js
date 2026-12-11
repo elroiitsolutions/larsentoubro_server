@@ -9,6 +9,8 @@ const toolMovementSchema = new mongoose.Schema({
     to: { type: String, required: true },   // e.g. Vendor Name or 'Store' or 'Missing'
     referenceNumber: { type: String, required: true, index: true }, // Challan number e.g. DC-2026-000001
     date: { type: Date, default: Date.now },
+    userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    userEmail: { type: String, default: '' },
     user: { type: String, default: 'System User' },
     remarks: { type: String, default: '' }
 }, {
