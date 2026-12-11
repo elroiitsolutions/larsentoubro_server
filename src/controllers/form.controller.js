@@ -226,30 +226,56 @@ const seedDefaultForms = async () => {
 
   let toolForm = await FormDefinition.findOne({ slug: 'tool-form' });
   const targetToolDesc = 'Configure dynamic fields, tool specifications, and validation rules for creating and editing tools.';
+  const defaultToolFormFields = [
+    { id: 'description', name: 'description', label: 'description', type: 'text', placeholder: 'e.g. Tirfor 3.2 Ton', validations: [{ type: 'required', message: 'Description is required' }], order: 0 },
+    { id: 'makeYear', name: 'makeYear', label: 'make', type: 'text', placeholder: 'e.g. Yale 2024', order: 1 },
+    { id: 'capacity', name: 'capacity', label: 'capacity', type: 'text', placeholder: 'e.g. 3.2 Ton', order: 2 },
+    { id: 'safeWorkingLoad', name: 'safeWorkingLoad', label: 'safe_working_load', type: 'text', placeholder: 'e.g. 3.0 Ton', order: 3 },
+    { id: 'purchaserName', name: 'purchaserName', label: 'purchaser_name', type: 'text', placeholder: 'e.g. L&T Procurement', order: 4 },
+    { id: 'supplierCode', name: 'supplierCode', label: 'supplier_code', type: 'text', placeholder: 'e.g. SUP-001', order: 5 },
+    { id: 'dateOfSupply', name: 'dateOfSupply', label: 'date_of_supply', type: 'date', order: 6 },
+    {
+      id: 'toolType',
+      name: 'toolType',
+      label: 'tool_type',
+      type: 'select',
+      options: [
+        { label: 'TP', value: 'TP' },
+        { label: 'NT', value: 'NT' }
+      ],
+      order: 7
+    },
+    { id: 'metalType', name: 'metalType', label: 'metal_type', type: 'text', placeholder: 'e.g. Alloy Steel', order: 8 },
+    { id: 'toolVariant', name: 'toolVariant', label: 'tool_varient', type: 'text', placeholder: 'e.g. Manual / Hydraulic', order: 9 },
+    { id: 'purchaserContact', name: 'purchaserContact', label: 'purchaser_contact', type: 'text', placeholder: 'e.g. Phone or Email', order: 10 },
+    { id: 'jobCode', name: 'jobCode', label: 'job_code', type: 'text', placeholder: 'e.g. JOB-101', order: 11 },
+    { id: 'jobDescription', name: 'jobDescription', label: 'job_description', type: 'text', placeholder: 'e.g. Lifting & Rigging', order: 12 },
+    { id: 'currentSite', name: 'currentSite', label: 'current_site', type: 'text', placeholder: 'Assigned Store', order: 13 },
+    {
+      id: 'validation',
+      name: 'validation',
+      label: 'validation',
+      type: 'select',
+      options: [
+        { label: '1 Year', value: '1 Year' },
+        { label: '2 Years', value: '2 Years' },
+        { label: '3 Years', value: '3 Years' }
+      ],
+      validations: [{ type: 'required', message: 'Validation period is required' }],
+      order: 14
+    },
+    { id: 'toolId', name: 'toolId', label: 'tool id creation', type: 'text', placeholder: 'Auto-generated on save', order: 15 },
+    { id: 'qrLink', name: 'qrLink', label: 'QR LINK', type: 'text', placeholder: 'Auto-generated on save', order: 16 },
+    { id: 'toolCode', name: 'toolCode', label: 'ITEM CODE', type: 'text', placeholder: 'e.g. ITEM-001', order: 17 }
+  ];
+
   if (!toolForm) {
     await FormDefinition.create({
       name: 'Add Tool Form',
       slug: 'tool-form',
       description: targetToolDesc,
       isActive: true,
-      fields: [
-        { id: 'description', name: 'description', label: 'Tool Description', type: 'text', placeholder: 'e.g. Tirfor 3.2 Ton', validations: [{ type: 'required', message: 'Description is required' }], order: 0 },
-        {
-          id: 'validation',
-          name: 'validation',
-          label: 'Validation Period',
-          type: 'select',
-          options: [
-            { label: '1 Year', value: '1 Year' },
-            { label: '2 Years', value: '2 Years' },
-            { label: '3 Years', value: '3 Years' }
-          ],
-          validations: [{ type: 'required', message: 'Validation period is required' }],
-          order: 1
-        },
-        { id: 'dateOfSupply', name: 'dateOfSupply', label: 'Date of Supply', type: 'date', order: 2 },
-        { id: 'remarks', name: 'remarks', label: 'Remarks / Notes', type: 'textarea', placeholder: 'Inspection remarks', order: 3 }
-      ]
+      fields: defaultToolFormFields
     });
   } else {
     let toolModified = false;
@@ -261,12 +287,82 @@ const seedDefaultForms = async () => {
       toolForm.description = targetToolDesc;
       toolModified = true;
     }
+
+    const legacyToolLabels = new Set([
+      'Tool Name',
+      'Brand & Year',
+      'Load Capacity',
+      'Max Safe Weight',
+      'Purchased By',
+      'Date Received',
+      'Buyer Phone / Email',
+      'Supplier ID',
+      'Job Number',
+      'Task / Purpose',
+      'Operation Type',
+      'Material',
+      'Category',
+      'Validation Period',
+      'Tool Description',
+      'Date of Supply',
+      'Safety Validity',
+      'Certificate Link',
+      'General Notes',
+      'Remarks / Notes',
+      'Subcontractor Name',
+      'Subcontractor ID',
+      'Subcontractor Phone'
+    ]);
+
+    const legacyRemovedFieldNames = new Set([
+      'validityPeriod',
+      'certificateLink',
+      'testCertificate',
+      'remarks',
+      'subcontractorName',
+      'subcontractorCode',
+      'subcontractorPhone',
+      'subcontractorMobile',
+      'serialNumber'
+    ]);
+
+    const needsCanonicalToolReset = toolForm.fields.some(f => {
+      const lbl = (f.label || '').trim();
+      const nm = (f.name || '').trim();
+      return legacyToolLabels.has(lbl) || legacyRemovedFieldNames.has(nm);
+    });
+
+    if (needsCanonicalToolReset) {
+      const existingByName = new Map(
+        toolForm.fields.map(f => [String(f.name || '').trim().toLowerCase(), f])
+      );
+
+      toolForm.fields = defaultToolFormFields.map((defField, idx) => {
+        const existing = existingByName.get(defField.name.toLowerCase());
+        return {
+          ...defField,
+          validations:
+            existing?.validations && existing.validations.length > 0
+              ? existing.validations
+              : defField.validations,
+          options:
+            existing?.options && existing.options.length > 0
+              ? existing.options
+              : defField.options,
+          placeholder: existing?.placeholder || defField.placeholder,
+          helperText: existing?.helperText || defField.helperText,
+          order: idx
+        };
+      });
+      toolModified = true;
+    }
+
     let valField = toolForm.fields.find(f => f.name === 'validation' || f.id === 'validation');
     if (!valField) {
       toolForm.fields.push({
         id: 'validation',
         name: 'validation',
-        label: 'Validation Period',
+        label: 'validation',
         type: 'select',
         options: [
           { label: '1 Year', value: '1 Year' },
