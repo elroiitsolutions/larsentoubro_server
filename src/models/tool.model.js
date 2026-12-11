@@ -82,6 +82,11 @@ const toolSchema = new mongoose.Schema({
         email: { type: String }
     },
     scrapReason: { type: String, default: '' },
+    createdBy: {
+        _id: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null },
+        name: { type: String, default: '' },
+        email: { type: String, default: '' }
+    },
     isDisposed: { type: Boolean, default: false, index: true },
     disposedAt: { type: Date, default: null },
     disposalChallanId: { type: mongoose.Schema.Types.ObjectId, ref: 'Challan', default: null },
@@ -114,6 +119,7 @@ toolSchema.index({ toolCode: 1 });
 toolSchema.index({ currentSite: 1, toolId: 1 });
 toolSchema.index({ isDeleted: 1, isScrapped: 1, nextInspectionDueDate: 1 });
 toolSchema.index({ isDeleted: 1, isScrapped: 1, status: 1 });
+toolSchema.index({ 'createdBy._id': 1, createdAt: -1 });
 
 // Pre-save hook to generate toolId if it doesn't exist and ensure numeric serialNumber is set
 toolSchema.pre('save', async function (next) {
