@@ -98,7 +98,8 @@ const challanSchema = new mongoose.Schema({
     createdBy: {
         _id: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
         name: { type: String, default: 'L&T Admin' },
-        email: { type: String, default: 'admin@landt.com' }
+        email: { type: String, default: 'admin@landt.com' },
+        role: { type: String, default: '' }
     }
 }, {
     timestamps: true
@@ -113,6 +114,7 @@ challanSchema.index({ 'vendor._id': 1, createdAt: -1 });
 challanSchema.index({ 'items.tool': 1 });
 challanSchema.index({ 'items.tool': 1, challanType: 1, status: 1 });
 challanSchema.index({ challanType: 1, status: 1, createdAt: -1 });
+challanSchema.index({ 'createdBy._id': 1, createdAt: -1 });
 
 export const Challan = mongoose.model('Challan', challanSchema);
 export default Challan;

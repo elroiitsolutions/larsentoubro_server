@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Tool } from '../models/tool.model.js';
 import { Project } from '../models/project.model.js';
 import { Store } from '../models/store.model.js';
+import { Challan } from '../models/challan.model.js';
 import { ToolMovement } from '../models/toolMovement.model.js';
 import ToolAuditLog from '../models/toolAuditLog.model.js';
 import { MissingTool } from '../models/missingTool.model.js';
@@ -188,8 +189,38 @@ export const getDashboardStats = async (filters = {}, user = null) => {
     if (query.division) scrapQuery.division = query.division;
     if (query.hub) scrapQuery.hub = query.hub;
 
-    // 2. Fetch tools, projects, and scrap tools concurrently (optimized projection)
-    const [tools, allProjects, scrapCount] = await Promise.all([
+    // Build challan scope query matching user access & filters
+    const challanQuery = {};
+    if (isRestrictedUser) {
+        if (user && user.role === 'Vendor') {
+            challanQuery['vendor._id'] = user._id;
+        } else if (allowedStoreObjectIds !== null) {
+            challanQuery.$or = [
+                { store: { $in: allowedStoreObjectIds } },
+                { 'sourceStore._id': { $in: allowedStoreObjectIds } },
+                { 'destinationStore._id': { $in: allowedStoreObjectIds } }
+            ];
+        } else if (allowedProjectObjectIds && allowedProjectObjectIds.length > 0) {
+            challanQuery['project._id'] = { $in: allowedProjectObjectIds };
+        }
+    }
+    if (projectId && projectId !== 'All' && mongoose.Types.ObjectId.isValid(projectId)) {
+        challanQuery['project._id'] = new mongoose.Types.ObjectId(projectId);
+    }
+    if (storeId && storeId !== 'All' && mongoose.Types.ObjectId.isValid(storeId)) {
+        const sIdObj = new mongoose.Types.ObjectId(storeId);
+        challanQuery.$and = challanQuery.$and || [];
+        challanQuery.$and.push({
+            $or: [
+                { store: sIdObj },
+                { 'sourceStore._id': sIdObj },
+                { 'destinationStore._id': sIdObj }
+            ]
+        });
+    }
+
+    // 2. Fetch tools, projects, scrap count, and challans concurrently (optimized projection)
+    const [tools, allProjects, scrapCount, challansList] = await Promise.all([
         Tool.find(query)
             .select('status manufactureDate dateOfSupply createdAt updatedAt lifeExtensionYears nextInspectionDueDate toolId description project currentSite hub')
             .populate('project', 'name projectCode division')
@@ -197,7 +228,11 @@ export const getDashboardStats = async (filters = {}, user = null) => {
             .populate('hub', 'name location')
             .lean(),
         Project.find(projectsFilter).select('name projectCode division').lean(),
-        Tool.countDocuments(scrapQuery)
+        Tool.countDocuments(scrapQuery),
+        Challan.find(challanQuery)
+            .select('challanNumber challanType status isScrapDC isStoreTransfer challanDate createdAt toolCount')
+            .sort({ createdAt: -1 })
+            .lean()
     ]);
 
     const now = new Date();
@@ -584,7 +619,30 @@ export const getDashboardStats = async (filters = {}, user = null) => {
     const missingAlertCount = displayAlerts.filter(a => a.type === 'Missing Tool').length;
     const alertLimit = Math.max(25, missingAlertCount + 15);
 
-    return {
+    const challanRecords = (challansList || []).map(c => {
+        const num = String(c.challanNumber || '');
+        const isScrap = Boolean(c.isScrapDC || c.challanType === 'Scrap' || /^SDC-/i.test(num));
+        const isTransfer = Boolean(!isScrap && (c.challanType === 'Transfer' || c.isStoreTransfer || /^TC-/i.test(num)));
+        const category = isScrap
+            ? 'Scrap'
+            : isTransfer
+            ? 'Transfer'
+            : c.challanType === 'Return'
+            ? 'RC'
+            : 'DC';
+
+        return {
+            id: c._id ? c._id.toString() : num,
+            challanNumber: num,
+            category,
+            challanType: c.challanType || 'Delivery',
+            status: c.status || 'Active',
+            toolCount: Number(c.toolCount) || 0,
+            date: c.createdAt || c.challanDate || new Date()
+        };
+    });
+
+    const result = {
         summaryCards: {
             totalTools,
             available,
@@ -620,7 +678,8 @@ export const getDashboardStats = async (filters = {}, user = null) => {
             currentlyInTransit: inTransit
         },
         alerts: displayAlerts.slice(0, alertLimit),
-        recentActivity: activityFeed.slice(0, 15)
+        recentActivity: activityFeed.slice(0, 15),
+        challanRecords
     };
 
     // Store in memory cache
