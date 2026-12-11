@@ -41,7 +41,16 @@ const generateZodSchema = (fields) => {
            if (v.type === 'maxLength') fieldSchema = fieldSchema.max(v.value, { message: v.message });
            if (v.type === 'email' || field.type === 'email') fieldSchema = fieldSchema.regex(/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/i, { message: v.message || "Email address must contain '@' and '.'" });
            if (v.type === 'url') fieldSchema = fieldSchema.url({ message: v.message });
-           if (v.type === 'regex') fieldSchema = fieldSchema.regex(new RegExp(v.value), { message: v.message });
+           if (v.type === 'regex' && typeof v.value === 'string' && v.value.length <= 200) {
+             try {
+               // Reject obvious nested-quantifier ReDoS patterns
+               if (!/(\+|\*|\{[^}]*\})\s*\)[\s\S]*(\+|\*|\{[^}]*\})/.test(v.value)) {
+                 fieldSchema = fieldSchema.regex(new RegExp(v.value), { message: v.message });
+               }
+             } catch {
+               // Skip invalid regex definition safely
+             }
+           }
            // Alphanumeric support (never enforce on date or calendar fields)
            if (v.type === 'alphanumeric' && !isDateField && fieldTypeLower !== 'email' && fieldTypeLower !== 'url') {
              fieldSchema = fieldSchema.regex(/^[a-zA-Z0-9\s]*$/, { message: v.message || 'Must be alphanumeric' });
@@ -66,7 +75,21 @@ const generateZodSchema = (fields) => {
   return z.object(schemaShape);
 };
 
-export const isPermanentRequiredField = (field) => {
+const PERMANENT_FIELD_FORM_SLUGS = new Set([
+  'user-admin-form',
+  'subuser-form',
+  'subcontractor-form',
+  'scrap-dealer-form',
+  'supplier-form',
+  'guest-user-form',
+]);
+
+export const isPermanentRequiredField = (field, formSlug = '') => {
+  const normalizedSlug = String(formSlug || '').toLowerCase().trim();
+  if (normalizedSlug && !PERMANENT_FIELD_FORM_SLUGS.has(normalizedSlug)) {
+    return false;
+  }
+
   const name = String(field?.name || field?.id || '').toLowerCase().trim();
   const label = String(field?.label || '').toLowerCase().trim();
 
@@ -116,7 +139,7 @@ export const createForm = async (req, res, next) => {
     
     // Ensure every field has a valid name, label, id, and sequential order
     const sanitizedFields = (fields || []).map((f, idx) => {
-      const isPermanent = isPermanentRequiredField(f);
+      const isPermanent = isPermanentRequiredField(f, targetSlug);
       const isReq = isPermanent || Boolean(f.required || (Array.isArray(f.validations) && f.validations.some(v => v.type === 'required')));
       let vals = f.validations ? [...f.validations] : [];
       if (isReq) {

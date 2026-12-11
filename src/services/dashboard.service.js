@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { Tool } from '../models/tool.model.js';
 import { Project } from '../models/project.model.js';
 import { Store } from '../models/store.model.js';
+import { Challan } from '../models/challan.model.js';
 import { ToolMovement } from '../models/toolMovement.model.js';
 import ToolAuditLog from '../models/toolAuditLog.model.js';
 import { MissingTool } from '../models/missingTool.model.js';
@@ -27,6 +28,25 @@ const getCacheKey = (filters = {}, user = null) => {
         ? `${user.role || ''}_${user._id || user.id || ''}_${(user.stores || []).length}_${(user.projects || []).length}`
         : 'public';
     return `${userScope}:${JSON.stringify(filters)}`;
+};
+
+const buildCreatorClauses = (targetUser, prefix) => {
+    const clauses = [];
+    const uid = targetUser?._id || targetUser?.id;
+    if (uid && mongoose.Types.ObjectId.isValid(String(uid))) {
+        clauses.push({ [`${prefix}._id`]: new mongoose.Types.ObjectId(String(uid)) });
+    }
+    if (uid) {
+        clauses.push({ [`${prefix}._id`]: String(uid) });
+    }
+    const normalizedEmail = String(targetUser?.email || '').toLowerCase().trim();
+    if (normalizedEmail && normalizedEmail !== 'system@landt.com' && normalizedEmail !== 'admin@landt.com') {
+        const escapedEmail = normalizedEmail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const emailRegex = new RegExp(`^${escapedEmail}$`, 'i');
+        clauses.push({ [`${prefix}._id`]: null, [`${prefix}.email`]: emailRegex });
+        clauses.push({ [`${prefix}._id`]: { $exists: false }, [`${prefix}.email`]: emailRegex });
+    }
+    return clauses;
 };
 
 /**
@@ -188,8 +208,35 @@ export const getDashboardStats = async (filters = {}, user = null) => {
     if (query.division) scrapQuery.division = query.division;
     if (query.hub) scrapQuery.hub = query.hub;
 
-    // 2. Fetch tools, projects, and scrap tools concurrently (optimized projection)
-    const [tools, allProjects, scrapCount] = await Promise.all([
+    // Build challan scope query:
+    // - Admin: sees all challans across all users and admins
+    // - Vendor: sees challans assigned to their vendor account
+    // - User / Subuser: sees only challans created by that logged-in user
+    const challanQuery = {};
+    if (user && user.role === 'Vendor') {
+        challanQuery['vendor._id'] = user._id;
+    } else if (user && user.role !== 'Admin') {
+        const creatorClauses = buildCreatorClauses(user, 'createdBy');
+        challanQuery.$and = challanQuery.$and || [];
+        challanQuery.$and.push(creatorClauses.length > 0 ? { $or: creatorClauses } : { _id: null });
+    }
+    if (projectId && projectId !== 'All' && mongoose.Types.ObjectId.isValid(projectId)) {
+        challanQuery['project._id'] = new mongoose.Types.ObjectId(projectId);
+    }
+    if (storeId && storeId !== 'All' && mongoose.Types.ObjectId.isValid(storeId)) {
+        const sIdObj = new mongoose.Types.ObjectId(storeId);
+        challanQuery.$and = challanQuery.$and || [];
+        challanQuery.$and.push({
+            $or: [
+                { store: sIdObj },
+                { 'sourceStore._id': sIdObj },
+                { 'destinationStore._id': sIdObj }
+            ]
+        });
+    }
+
+    // 2. Fetch tools, projects, scrap count, and challans concurrently (optimized projection)
+    const [tools, allProjects, scrapCount, challansList] = await Promise.all([
         Tool.find(query)
             .select('status manufactureDate dateOfSupply createdAt updatedAt lifeExtensionYears nextInspectionDueDate toolId description project currentSite hub')
             .populate('project', 'name projectCode division')
@@ -197,7 +244,11 @@ export const getDashboardStats = async (filters = {}, user = null) => {
             .populate('hub', 'name location')
             .lean(),
         Project.find(projectsFilter).select('name projectCode division').lean(),
-        Tool.countDocuments(scrapQuery)
+        Tool.countDocuments(scrapQuery),
+        Challan.find(challanQuery)
+            .select('challanNumber challanType status isScrapDC isStoreTransfer challanDate createdAt toolCount')
+            .sort({ createdAt: -1 })
+            .lean()
     ]);
 
     const now = new Date();
@@ -215,12 +266,41 @@ export const getDashboardStats = async (filters = {}, user = null) => {
     const missingToolIds = tools
         .filter(t => norm(t.status) === 'missing')
         .map(t => t._id);
-    const movementQuery = isRestrictedUser ? { tool: { $in: toolIds } } : {};
-    const auditQuery = isRestrictedUser ? { tool: { $in: toolIds } } : {};
+
+    // Recent Operational Activity scoping:
+    // - Admin: sees all activity across all users & admins
+    // - Vendor: sees movements/logs for vendor-assigned tools
+    // - User / Subuser: sees only their own movements & audit logs
+    let movementQuery = {};
+    let auditQuery = {};
+    if (user && user.role === 'Vendor') {
+        movementQuery = { tool: { $in: toolIds } };
+        auditQuery = { 'snapshots._id': { $in: toolIds } };
+    } else if (user && user.role !== 'Admin') {
+        const uid = user._id || user.id;
+        const userChallanNumbers = (challansList || []).map(c => c.challanNumber).filter(Boolean);
+        const movementOr = [];
+        if (uid && mongoose.Types.ObjectId.isValid(String(uid))) {
+            movementOr.push({ userId: new mongoose.Types.ObjectId(String(uid)) });
+        }
+        if (uid) {
+            movementOr.push({ userId: String(uid) });
+        }
+        if (userChallanNumbers.length > 0) {
+            movementOr.push({
+                $or: [{ userId: null }, { userId: { $exists: false } }],
+                referenceNumber: { $in: userChallanNumbers }
+            });
+        }
+        movementQuery = movementOr.length > 0 ? { $or: movementOr } : { _id: null };
+
+        const auditCreatorClauses = buildCreatorClauses(user, 'user');
+        auditQuery = auditCreatorClauses.length > 0 ? { $or: auditCreatorClauses } : { _id: null };
+    }
 
     const [movements, auditLogs, missingRecords] = await Promise.all([
         ToolMovement.find(movementQuery).sort({ date: -1 }).limit(50).lean(),
-        ToolAuditLog.find(auditQuery).sort({ timestamp: -1 }).limit(20).lean(),
+        ToolAuditLog.find(auditQuery).sort({ dateTime: -1, createdAt: -1 }).limit(20).lean(),
         missingToolIds.length > 0
             ? MissingTool.find({ tool: { $in: missingToolIds } })
                 .select('tool missingDate createdAt')
@@ -536,13 +616,17 @@ export const getDashboardStats = async (filters = {}, user = null) => {
     });
 
     auditLogs.forEach(log => {
+        const toolLabel = log.toolId
+            || (Array.isArray(log.toolIds) && log.toolIds.length > 0
+                ? (log.toolIds.length > 2 ? `${log.toolIds.slice(0, 2).join(', ')} +${log.toolIds.length - 2}` : log.toolIds.join(', '))
+                : (log.affectedToolsCount ? `${log.affectedToolsCount} Tools` : 'System Tool'));
         activityFeed.push({
             id: `audit-${log._id}`,
             action: log.action || 'Tool Updated',
-            toolId: log.toolId || 'System Tool',
+            toolId: toolLabel,
             user: formatUser(log.user),
-            details: log.details || 'Tool parameters updated',
-            date: log.timestamp || log.createdAt,
+            details: log.details || log.remarks || 'Tool parameters updated',
+            date: log.timestamp || log.dateTime || log.createdAt,
             type: 'Audit'
         });
     });
@@ -584,7 +668,30 @@ export const getDashboardStats = async (filters = {}, user = null) => {
     const missingAlertCount = displayAlerts.filter(a => a.type === 'Missing Tool').length;
     const alertLimit = Math.max(25, missingAlertCount + 15);
 
-    return {
+    const challanRecords = (challansList || []).map(c => {
+        const num = String(c.challanNumber || '');
+        const isScrap = Boolean(c.isScrapDC || c.challanType === 'Scrap' || /^SDC-/i.test(num));
+        const isTransfer = Boolean(!isScrap && (c.challanType === 'Transfer' || c.isStoreTransfer || /^TC-/i.test(num)));
+        const category = isScrap
+            ? 'Scrap'
+            : isTransfer
+            ? 'Transfer'
+            : c.challanType === 'Return'
+            ? 'RC'
+            : 'DC';
+
+        return {
+            id: c._id ? c._id.toString() : num,
+            challanNumber: num,
+            category,
+            challanType: c.challanType || 'Delivery',
+            status: c.status || 'Active',
+            toolCount: Number(c.toolCount) || 0,
+            date: c.createdAt || c.challanDate || new Date()
+        };
+    });
+
+    const result = {
         summaryCards: {
             totalTools,
             available,
@@ -620,7 +727,8 @@ export const getDashboardStats = async (filters = {}, user = null) => {
             currentlyInTransit: inTransit
         },
         alerts: displayAlerts.slice(0, alertLimit),
-        recentActivity: activityFeed.slice(0, 15)
+        recentActivity: activityFeed.slice(0, 15),
+        challanRecords
     };
 
     // Store in memory cache

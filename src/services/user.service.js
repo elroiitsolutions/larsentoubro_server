@@ -85,18 +85,23 @@ const enforcePagePermissions = (data, existingRole = 'User', existingAllowedPage
 };
 
 const createUser = async (userData) => {
-    enforcePagePermissions(userData, userData.role || 'User');
-    if (!userData.user_id || !String(userData.user_id).trim()) {
+    const safeData = { ...userData };
+    delete safeData._id;
+    delete safeData.__v;
+    delete safeData.tokenVersion;
+    delete safeData.documents;
+    enforcePagePermissions(safeData, safeData.role || 'User');
+    if (!safeData.user_id || !String(safeData.user_id).trim()) {
         let generatedId = 'EMP-' + Math.floor(10000 + Math.random() * 90000);
         while (await User.findOne({ user_id: generatedId })) {
             generatedId = 'EMP-' + Math.floor(10000 + Math.random() * 90000);
         }
-        userData.user_id = generatedId;
+        safeData.user_id = generatedId;
     }
-    if (!userData.name || !String(userData.name).trim()) {
-        userData.name = (userData.email ? String(userData.email).split('@')[0] : 'User');
+    if (!safeData.name || !String(safeData.name).trim()) {
+        safeData.name = (safeData.email ? String(safeData.email).split('@')[0] : 'User');
     }
-    const user = new User(userData);
+    const user = new User(safeData);
     await user.save();
     return await User.findById(user._id)
         .populate('projects', 'name code location')
@@ -244,11 +249,20 @@ const getUserByEmail = async (email) => {
 
 const updateUser = async (id, updateData, actor = null) => {
     const data = { ...updateData };
+    delete data._id;
+    delete data.__v;
+    delete data.tokenVersion;
+    delete data.documents;
     if (data.password && data.password.trim() === '') {
         delete data.password;
     }
     const user = await User.findById(id);
     if (!user) return null;
+
+    // Immediately invalidate active JWTs if the account is deactivated or password is changed
+    if (data.status === 'Inactive' || data.status === 'Suspended' || data.password) {
+        data.tokenVersion = (user.tokenVersion ?? 0) + 1;
+    }
 
     // Enforce data isolation if editing a subuser
     if (user.role === 'Subuser') {

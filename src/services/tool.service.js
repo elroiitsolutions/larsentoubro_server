@@ -1,6 +1,7 @@
 
 import mongoose from 'mongoose';
 import { Tool } from '../models/tool.model.js';
+import { Store } from '../models/store.model.js';
 import { Counter } from '../models/counter.model.js';
 import ToolAuditLog from '../models/toolAuditLog.model.js';
 import { ToolMovement } from '../models/toolMovement.model.js';
@@ -111,7 +112,7 @@ const buildTokenCondition = (tok) => {
     return conds;
 };
 
-const applyAdvancedFilters = (query, params) => {
+const applyAdvancedFilters = async (query, params) => {
     if (params.search && String(params.search).trim()) {
         if (!query.$and) query.$and = [];
         const rawSearch = String(params.search).trim();
@@ -166,17 +167,19 @@ const applyAdvancedFilters = (query, params) => {
             query.status = { $in: ['Repair', 'Under Repair', 'Damaged/Repair'] };
         } else {
             const escapedStat = strStatus.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-            query.status = { $regex: `^${escapedStat}$`, $options: 'i' };
+            query.status = { $regex: escapedStat, $options: 'i' };
         }
     }
 
     const printVal = params.printStatus || params.isPrinted;
     if (printVal && printVal !== 'All' && String(printVal).trim()) {
         const strVal = String(printVal).trim().toLowerCase();
-        if (strVal === 'printed' || strVal === 'true') {
-            query.isPrinted = true;
-        } else if (strVal === 'not printed' || strVal === 'unprinted' || strVal === 'unprint' || strVal === 'false') {
+        if ('not printed'.startsWith(strVal) || 'unprinted'.startsWith(strVal) || strVal === 'unprint' || strVal === 'false' || strVal === 'no') {
             query.isPrinted = { $ne: true };
+        } else if ('printed'.startsWith(strVal) || strVal === 'true' || strVal === 'yes') {
+            query.isPrinted = true;
+        } else {
+            query._id = { $in: [] };
         }
     }
 
@@ -341,8 +344,28 @@ const applyAdvancedFilters = (query, params) => {
         ];
     }
 
+    if (params.currentSite && params.currentSite !== 'All' && String(params.currentSite).trim()) {
+        const escapedSite = String(params.currentSite).trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const matchingStores = await Store.find({
+            $or: [
+                { name: { $regex: escapedSite, $options: 'i' } },
+                { location: { $regex: escapedSite, $options: 'i' } }
+            ]
+        }).select('_id').lean();
+        const matchingStoreIds = matchingStores.map(s => s._id);
+        if (!query.$and) query.$and = [];
+        query.$and.push({
+            $or: [
+                ...(matchingStoreIds.length > 0 ? [
+                    { currentSite: { $in: matchingStoreIds } },
+                    { store: { $in: matchingStoreIds } }
+                ] : []),
+                { storeName: { $regex: escapedSite, $options: 'i' } }
+            ]
+        });
+    }
+
     for (const field of filterFields) {
-        if (field === 'toolType' && query.toolType) continue;
         if (field === 'status' && query.status) continue;
         const val = params[field];
         if (val && val !== 'All' && String(val).trim() !== '' && val !== undefined) {
@@ -572,7 +595,7 @@ const getToolsByStoreId = async (storeId, params = {}) => {
         }
     }
 
-    applyAdvancedFilters(query, params);
+    await applyAdvancedFilters(query, params);
 
     // Non-blocking background reconciliation (never halts interactive search/refresh request)
     triggerBackgroundReconciliation();
@@ -1340,12 +1363,27 @@ const getDeletedTools = async (params = {}) => {
     };
 };
 
+const buildUserStoreFilter = (user) => {
+    if (!user || user.role === 'Admin') return {};
+    if (Array.isArray(user.stores) && user.stores.length > 0) {
+        const storeIds = user.stores.map(s => (typeof s === 'object' && s._id ? s._id : s));
+        return {
+            $or: [
+                { currentSite: { $in: storeIds } },
+                { store: { $in: storeIds } }
+            ]
+        };
+    }
+    return {};
+};
+
 const bulkScrapTools = async ({ toolIds, reason = '', user }) => {
     if (!Array.isArray(toolIds) || toolIds.length === 0) {
         throw new Error('Please select at least one tool to scrap');
     }
 
-    const tools = await Tool.find({ _id: { $in: toolIds } });
+    const storeFilter = buildUserStoreFilter(user);
+    const tools = await Tool.find({ _id: { $in: toolIds }, ...storeFilter });
     if (!tools || tools.length === 0) {
         throw new Error('No tools found for the selected IDs');
     }
@@ -1490,8 +1528,9 @@ const markToolsAsPrinted = async ({ toolIds, user }) => {
         email: user?.email || 'system@landt.com'
     };
 
+    const storeFilter = buildUserStoreFilter(user);
     const result = await Tool.updateMany(
-        { _id: { $in: toolIds } },
+        { _id: { $in: toolIds }, ...storeFilter },
         {
             $set: {
                 isPrinted: true,
@@ -1526,8 +1565,9 @@ const unmarkToolsAsPrinted = async ({ toolIds, user }) => {
         email: user?.email || 'system@landt.com'
     };
 
+    const storeFilter = buildUserStoreFilter(user);
     const result = await Tool.updateMany(
-        { _id: { $in: toolIds } },
+        { _id: { $in: toolIds }, ...storeFilter },
         {
             $set: {
                 isPrinted: false,
@@ -1943,7 +1983,7 @@ const exportToolsByStoreId = async (storeId, params = {}) => {
     }
 
     if (exportScope === 'filtered') {
-        applyAdvancedFilters(query, params);
+        await applyAdvancedFilters(query, params);
     }
 
     const sort = {};
@@ -2455,6 +2495,8 @@ const transferTools = async ({ sourceStoreId, destinationStoreId, toolIds, remar
             to: `${newStoreName} (${destinationStore.storeCode || 'STORE'})`,
             referenceNumber: transferRef,
             date: new Date(),
+            userId: user?._id || null,
+            userEmail: user?.email || 'system@landt.com',
             user: user?.name || user?.username || 'System User',
             remarks: remarks.trim() || `Transferred from ${oldStoreName} to ${newStoreName}`
         });
@@ -2766,17 +2808,42 @@ const inspectTools = async ({ toolIds, result, action, validation, remarks = '',
  * [APP] getToolsByIds - Batch query tools by array of tool ObjectIds
  * Exclusively consumed by Mobile App (larsentoubro-app/src/features/tools/services/toolService.ts).
  */
-const getToolsByIds = async (toolIds) => {
+const getToolsByIds = async (toolIds, actor = null) => {
     if (!Array.isArray(toolIds) || toolIds.length === 0) {
         return [];
     }
-    return Tool.find({
+    const query = {
         _id: { $in: toolIds },
         $or: [
             { isDeleted: { $ne: true } },
             { isScrapped: true }
         ]
-    })
+    };
+
+    if (actor && actor.role !== 'Admin') {
+        if (actor.role === 'Vendor') {
+            const scope = await getVendorAssignedScope(actor);
+            if (!scope.assignedToolObjectIds || scope.assignedToolObjectIds.length === 0) {
+                return [];
+            }
+            const allowedSet = new Set(scope.assignedToolObjectIds.map(id => String(id)));
+            const scopedIds = toolIds.filter(id => allowedSet.has(String(id)));
+            if (scopedIds.length === 0) return [];
+            query._id = { $in: scopedIds };
+        } else if (Array.isArray(actor.stores) && actor.stores.length > 0) {
+            const storeIds = actor.stores.map(s => (typeof s === 'object' && s._id ? s._id : s));
+            query.$and = [
+                {
+                    $or: [
+                        { currentSite: { $in: storeIds } },
+                        { store: { $in: storeIds } }
+                    ]
+                }
+            ];
+        }
+    }
+
+    return Tool.find(query)
     .populate('project', 'name projectCode')
     .populate('currentSite', 'name location storeCode')
     .lean();

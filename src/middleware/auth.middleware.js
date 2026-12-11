@@ -106,12 +106,15 @@ export const attachUser = async (req, res, next) => {
             if (decoded.role === 'Guest') {
                 user = getGuestUser(decoded);
             } else if (mongoose.Types.ObjectId.isValid(decoded.id)) {
-                user = await User.findById(decoded.id)
+                const dbUser = await User.findById(decoded.id)
                     .populate('projects', 'name code location')
                     .populate('stores', 'name code siteName')
                     .select('-password');
-                if (user && user.role === 'Subuser') {
-                    await enforceSubuserHierarchy(user);
+                if (dbUser && dbUser.status !== 'Inactive' && dbUser.status !== 'Suspended' && (decoded.tv ?? 0) === (dbUser.tokenVersion ?? 0)) {
+                    user = dbUser;
+                    if (user.role === 'Subuser') {
+                        await enforceSubuserHierarchy(user);
+                    }
                 }
             }
 
@@ -120,7 +123,7 @@ export const attachUser = async (req, res, next) => {
                     .populate('projects', 'name code location')
                     .populate('stores', 'name code siteName')
                     .select('-password');
-                if (vendor) {
+                if (vendor && vendor.status !== 'Inactive' && vendor.status !== 'Suspended') {
                     user = {
                         _id: vendor._id,
                         id: vendor._id.toString(),
@@ -160,7 +163,7 @@ export const authenticate = async (req, res, next) => {
                     });
                 }
                 const path = req.originalUrl.split('?')[0];
-                const allowed = ['/api/users/me', '/api/tools/lookup-validity', '/api/users/guest-login'];
+                const allowed = ['/api/users/me', '/api/tools/lookup-validity'];
                 const isAllowed = allowed.some(p => path === p || path.startsWith('/api/tools/lookup-validity'));
                 if (!isAllowed) {
                     return res.status(403).json({
@@ -202,12 +205,27 @@ export const authenticate = async (req, res, next) => {
         if (decoded.role === 'Guest') {
             user = getGuestUser(decoded);
         } else if (mongoose.Types.ObjectId.isValid(decoded.id)) {
-            user = await User.findById(decoded.id)
+            const dbUser = await User.findById(decoded.id)
                 .populate('projects', 'name code location')
                 .populate('stores', 'name code siteName')
                 .select('-password');
-            if (user && user.role === 'Subuser') {
-                await enforceSubuserHierarchy(user);
+            if (dbUser) {
+                if (dbUser.status === 'Inactive' || dbUser.status === 'Suspended') {
+                    return res.status(403).json({
+                        success: false,
+                        message: 'Your account is currently inactive. Please contact the administrator.'
+                    });
+                }
+                if ((decoded.tv ?? 0) !== (dbUser.tokenVersion ?? 0)) {
+                    return res.status(401).json({
+                        success: false,
+                        message: 'Session has been invalidated. Please log in again.'
+                    });
+                }
+                user = dbUser;
+                if (user.role === 'Subuser') {
+                    await enforceSubuserHierarchy(user);
+                }
             }
         }
 
@@ -217,6 +235,12 @@ export const authenticate = async (req, res, next) => {
                 .populate('stores', 'name code siteName')
                 .select('-password');
             if (vendor) {
+                if (vendor.status === 'Inactive' || vendor.status === 'Suspended') {
+                    return res.status(403).json({
+                        success: false,
+                        message: 'Vendor account is inactive. Please contact administrator.'
+                    });
+                }
                 user = {
                     _id: vendor._id,
                     id: vendor._id.toString(),
@@ -250,7 +274,7 @@ export const authenticate = async (req, res, next) => {
                 });
             }
             const path = req.originalUrl.split('?')[0];
-            const allowed = ['/api/users/me', '/api/tools/lookup-validity', '/api/users/guest-login'];
+            const allowed = ['/api/users/me', '/api/tools/lookup-validity'];
             const isAllowed = allowed.some(p => path === p || path.startsWith('/api/tools/lookup-validity'));
             if (!isAllowed) {
                 return res.status(403).json({
@@ -297,8 +321,7 @@ export const restrictGuestAccess = (req, res, next) => {
     if (req.user && req.user.role === 'Guest') {
         const allowedPaths = [
             '/api/users/me',
-            '/api/tools/lookup-validity',
-            '/api/users/guest-login'
+            '/api/tools/lookup-validity'
         ];
         const path = req.originalUrl.split('?')[0];
         const isAllowed = allowedPaths.some(p => path === p || path.startsWith('/api/tools/lookup-validity'));

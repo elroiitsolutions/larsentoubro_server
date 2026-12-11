@@ -30,7 +30,8 @@ const generateUserToken = (user) => {
             allowedPages: user.allowedPages || [],
             isVendor: user.isVendor || false,
             projects: user.projects || [],
-            stores: user.stores || []
+            stores: user.stores || [],
+            tv: user.tokenVersion ?? 0
         },
         env.JWT_SECRET,
         { expiresIn: '30d' }

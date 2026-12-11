@@ -4,6 +4,8 @@ import { authenticate, requirePagePermission } from '../middleware/auth.middlewa
 
 const router = Router();
 
+router.use(authenticate);
+
 /**
  * [SHARED] Dynamic Form Engine Routes
  * Consumed by both Web Application and Mobile App:
@@ -19,7 +21,7 @@ router.get('/', getForms);
 /**
  * [SHARED] POST /api/forms - Create/publish a new dynamic form definition
  */
-router.post('/', authenticate, requirePagePermission('/settings'), createForm);
+router.post('/', requirePagePermission('/settings'), createForm);
 
 /**
  * [SHARED] GET /api/forms/:slug - Fetch form schema/fields by form slug

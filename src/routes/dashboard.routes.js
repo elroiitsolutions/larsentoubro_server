@@ -1,7 +1,10 @@
 import express from 'express';
 import { getDashboardStats, extendToolLife } from '../controllers/dashboard.controller.js';
+import { authenticate, requirePagePermission, requireInspectionPermission } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
+
+router.use(authenticate, requirePagePermission('/dashboard'));
 
 /**
  * [SHARED] Dashboard & Analytics Endpoints
@@ -20,6 +23,6 @@ router.get('/stats', getDashboardStats);
  * [SHARED] POST /api/dashboard/tools/:toolId/extend-life
  * Extends expiration / validity life of a tool directly from dashboard alerts.
  */
-router.post('/tools/:toolId/extend-life', extendToolLife);
+router.post('/tools/:toolId/extend-life', requireInspectionPermission, extendToolLife);
 
 export default router;

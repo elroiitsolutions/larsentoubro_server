@@ -1,7 +1,10 @@
 import { Router } from 'express';
 import * as vendorController from '../controllers/vendor.controller.js';
+import { authenticate, requirePagePermission } from '../middleware/auth.middleware.js';
 
 const router = Router();
+
+router.use(authenticate, requirePagePermission('/profiles'));
 
 /**
  * [WEB] Vendor / Subcontractor Management Routes

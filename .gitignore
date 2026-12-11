@@ -2,7 +2,19 @@
 node_modules/
 
 # Environment
-.env*
+.env
+.env.*
+!.env.example
+
+# Database dumps and temporary migration scripts
+dump_db.js
+dump_*.js
+*.dump.js
+*.json.dump
+projects.json
+stores.json
+db_error.txt
+uploads/
 
 # Logs
 logs/
@@ -11,6 +23,11 @@ logs/
 # Build
 dist/
 build/
+
+# Archives
+*.zip
+*.tar.gz
+*.rar
 
 # IDE
 .vscode/
