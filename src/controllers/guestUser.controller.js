@@ -31,7 +31,7 @@ export const getGuestUsers = async (req, res, next) => {
 
 export const getGuestUserById = async (req, res, next) => {
     try {
-        const guestUser = await guestUserService.getGuestUserById(req.params.id);
+        const guestUser = await guestUserService.getGuestUserById(req.params.id, req.user);
         res.status(200).json({
             success: true,
             data: guestUser

@@ -26,7 +26,7 @@ export const getDashboardStats = async (req, res, next) => {
 export const extendToolLife = async (req, res, next) => {
     try {
         const { toolId } = req.params;
-        const result = await dashboardService.extendToolLife(toolId, req.body);
+        const result = await dashboardService.extendToolLife(toolId, req.body, req.user);
         res.status(200).json({
             success: true,
             message: `Tool life successfully extended by ${req.body.extensionYears || 1} year(s)`,

@@ -56,7 +56,7 @@ const generateZodSchema = (fields) => {
              fieldSchema = fieldSchema.regex(/^[a-zA-Z0-9\s]*$/, { message: v.message || 'Must be alphanumeric' });
            }
         }
-        if (field.type !== 'number' && field.type === 'number') {
+        if (field.type === 'number') {
            if (v.type === 'min') fieldSchema = fieldSchema.min(v.value, { message: v.message });
            if (v.type === 'max') fieldSchema = fieldSchema.max(v.value, { message: v.message });
         }
@@ -417,6 +417,7 @@ export const submitForm = async (req, res, next) => {
     const submission = new FormSubmission({
       formId: form._id,
       data: validationResult.data,
+      submittedBy: req.user?._id || undefined
     });
 
     await submission.save();

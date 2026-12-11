@@ -12,6 +12,8 @@ const missingToolSchema = new mongoose.Schema({
     dcNumber: { type: String, default: '', index: true },
     rcNumber: { type: String, default: '', index: true },
     missingDate: { type: Date, default: Date.now },
+    reportedById: { type: mongoose.Schema.Types.ObjectId, ref: 'User', default: null, index: true },
+    reportedByEmail: { type: String, default: '' },
     reportedBy: { type: String, default: 'System User' },
     remarks: { type: String, default: '' },
     status: { type: String, default: 'Missing' }

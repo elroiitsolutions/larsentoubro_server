@@ -11,6 +11,7 @@ import { LoginLog } from '../models/loginLog.model.js';
 import { sendOtpEmail } from './mail.service.js';
 import { sendGuestSmsOtp, normalizeIndianPhoneNumber } from './sms.service.js';
 import { parseUserAgent } from '../utils/deviceInfo.js';
+import { hashOtpCode, timingSafeEqualHex } from '../utils/security.util.js';
 
 const RESEND_COOLDOWN_SECONDS = 60;
 const OTP_EXPIRY_MINUTES = 5;
@@ -160,10 +161,11 @@ export const requestOtp = async (email, reqMeta = {}) => {
     const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-    // Persist OTP record
+    // Persist hashed OTP record (never store plaintext OTPs in DB)
+    const otpHash = hashOtpCode(normalizedEmail, otp);
     await Otp.create({
         email: normalizedEmail,
-        otp,
+        otp: otpHash,
         expiresAt,
         attempts: 0,
         maxAttempts: MAX_ATTEMPTS,
@@ -184,8 +186,7 @@ export const requestOtp = async (email, reqMeta = {}) => {
         email: normalizedEmail,
         resendCooldown: RESEND_COOLDOWN_SECONDS,
         expiresIn: OTP_EXPIRY_MINUTES * 60,
-        // In local development / fallback mode, provide preview for easy testing
-        devOtp: env.NODE_ENV === 'development' ? otp : undefined
+        devOtp: (env.NODE_ENV !== 'production' && env.ALLOW_DEV_OTP) ? otp : undefined
     };
 };
 
@@ -240,15 +241,23 @@ export const verifyOtp = async (email, otpCode, reqMeta = {}) => {
         throw error;
     }
 
-    // Compare code
-    if (otpDoc.otp !== cleanOtp) {
-        otpDoc.attempts += 1;
-        const remaining = otpDoc.maxAttempts - otpDoc.attempts;
+    // Compare hashed code using constant-time comparison
+    const expectedHash = hashOtpCode(normalizedEmail, cleanOtp);
+    const isCodeMatch = timingSafeEqualHex(otpDoc.otp, expectedHash);
 
-        if (remaining <= 0) {
-            otpDoc.isUsed = true;
+    if (!isCodeMatch) {
+        const updatedOtpDoc = await Otp.findOneAndUpdate(
+            { _id: otpDoc._id, isUsed: false },
+            { $inc: { attempts: 1 } },
+            { new: true }
+        );
+        const attemptsNow = updatedOtpDoc?.attempts ?? (otpDoc.attempts + 1);
+        const maxAtt = updatedOtpDoc?.maxAttempts ?? otpDoc.maxAttempts;
+        const remaining = maxAtt - attemptsNow;
+
+        if (remaining <= 0 && updatedOtpDoc) {
+            await Otp.updateOne({ _id: otpDoc._id }, { $set: { isUsed: true } });
         }
-        await otpDoc.save();
 
         // Record failed login log
         try {
@@ -256,7 +265,7 @@ export const verifyOtp = async (email, otpCode, reqMeta = {}) => {
                 userEmail: normalizedEmail,
                 role: 'Unknown',
                 status: 'Failed',
-                rejectionReason: `Invalid OTP attempt (${otpDoc.attempts}/${otpDoc.maxAttempts})`,
+                rejectionReason: `Invalid OTP attempt (${attemptsNow}/${maxAtt})`,
                 ipAddress: reqMeta.ip || '',
                 userAgent: reqMeta.userAgent || '',
                 deviceInfo: parseUserAgent(reqMeta.userAgent || '')
@@ -276,9 +285,24 @@ export const verifyOtp = async (email, otpCode, reqMeta = {}) => {
         throw error;
     }
 
-    // Successfully verified! Mark OTP as used immediately (single-use guarantee)
-    otpDoc.isUsed = true;
-    await otpDoc.save();
+    // Atomically consume OTP (prevents concurrent verification races)
+    const consumedOtp = await Otp.findOneAndUpdate(
+        {
+            _id: otpDoc._id,
+            otp: expectedHash,
+            isUsed: false,
+            expiresAt: { $gt: new Date() },
+            $expr: { $lt: ['$attempts', '$maxAttempts'] }
+        },
+        { $set: { isUsed: true } },
+        { new: true }
+    );
+
+    if (!consumedOtp) {
+        const error = new Error('Verification code is no longer valid or has already been used. Please request a new code.');
+        error.status = 400;
+        throw error;
+    }
 
     // Invalidate any other OTPs for this email as hygiene
     await Otp.updateMany(
@@ -295,6 +319,11 @@ export const verifyOtp = async (email, otpCode, reqMeta = {}) => {
     }
 
     const { account, type } = accountInfo;
+    if (account.status === 'Inactive' || account.status === 'Suspended') {
+        const error = new Error('Your account is currently inactive. Please contact the administrator.');
+        error.status = 403;
+        throw error;
+    }
 
     // Issue JWT
     const token = generateUserToken(account);
@@ -463,11 +492,12 @@ export const requestGuestPhoneOtp = async (rawPhone, reqMeta = {}) => {
     const otp = crypto.randomInt(100000, 1000000).toString();
     const expiresAt = new Date(Date.now() + OTP_EXPIRY_MINUTES * 60 * 1000);
 
-    // Persist OTP record
+    // Persist hashed OTP record
+    const otpHash = hashOtpCode(clean10, otp);
     await Otp.create({
         phone: clean10,
         purpose: 'GUEST_ACCESS',
-        otp,
+        otp: otpHash,
         expiresAt,
         attempts: 0,
         maxAttempts: MAX_ATTEMPTS,
@@ -487,10 +517,9 @@ export const requestGuestPhoneOtp = async (rawPhone, reqMeta = {}) => {
         message: `A 6-digit verification code has been sent via SMS to ${e164}`,
         phone: clean10,
         formattedPhone: e164,
-        guestName: guestUser.name,
         resendCooldown: RESEND_COOLDOWN_SECONDS,
         expiresIn: OTP_EXPIRY_MINUTES * 60,
-        devOtp: env.NODE_ENV === 'development' ? otp : undefined
+        devOtp: (env.NODE_ENV !== 'production' && env.ALLOW_DEV_OTP) ? otp : undefined
     };
 };
 
@@ -570,21 +599,70 @@ export const verifyGuestPhoneOtp = async (rawPhone, otpCode, reqMeta = {}) => {
         throw error;
     }
 
-    // Check code match
-    if (otpRecord.otp !== cleanOtp) {
-        await Otp.updateOne({ _id: otpRecord._id }, { $inc: { attempts: 1 } });
-        const remaining = otpRecord.maxAttempts - (otpRecord.attempts + 1);
+    // Check code match using constant-time hash comparison
+    const expectedGuestHash = hashOtpCode(clean10, cleanOtp);
+    const isGuestMatch = timingSafeEqualHex(otpRecord.otp, expectedGuestHash);
+
+    if (!isGuestMatch) {
+        const updatedRecord = await Otp.findOneAndUpdate(
+            { _id: otpRecord._id, isUsed: false },
+            { $inc: { attempts: 1 } },
+            { new: true }
+        );
+        const attemptsNow = updatedRecord?.attempts ?? (otpRecord.attempts + 1);
+        const maxAtt = updatedRecord?.maxAttempts ?? otpRecord.maxAttempts;
+        const remaining = maxAtt - attemptsNow;
+
+        if (remaining <= 0 && updatedRecord) {
+            await Otp.updateOne({ _id: otpRecord._id }, { $set: { isUsed: true } });
+        }
+
+        await LoginLog.create({
+            user: guestUser._id,
+            userName: guestUser.name,
+            userPhone: clean10,
+            userEmail: guestUser.email || `guest-${clean10}@lnt.com`,
+            role: 'Guest',
+            status: 'Failed',
+            rejectionReason: `Invalid guest OTP attempt (${attemptsNow}/${maxAtt})`,
+            ipAddress: reqMeta.ip || '',
+            userAgent: reqMeta.userAgent || '',
+            deviceInfo: parseUserAgent(reqMeta.userAgent || '')
+        }).catch(() => {});
+
         const error = new Error(
             remaining > 0
                 ? `Invalid verification code. You have ${remaining} attempt(s) remaining.`
                 : 'Invalid code. Maximum attempts reached. Please request a new code.'
         );
+        error.status = remaining > 0 ? 400 : 429;
+        throw error;
+    }
+
+    // Atomically consume OTP
+    const consumedGuestOtp = await Otp.findOneAndUpdate(
+        {
+            _id: otpRecord._id,
+            otp: expectedGuestHash,
+            isUsed: false,
+            expiresAt: { $gt: new Date() },
+            $expr: { $lt: ['$attempts', '$maxAttempts'] }
+        },
+        { $set: { isUsed: true } },
+        { new: true }
+    );
+
+    if (!consumedGuestOtp) {
+        const error = new Error('Verification code is no longer valid or has already been used. Please request a new code.');
         error.status = 400;
         throw error;
     }
 
-    // Mark OTP as used
-    await Otp.updateOne({ _id: otpRecord._id }, { $set: { isUsed: true } });
+    // Invalidate any prior unused guest OTPs for this phone
+    await Otp.updateMany(
+        { phone: clean10, purpose: 'GUEST_ACCESS', isUsed: false },
+        { $set: { isUsed: true } }
+    );
 
     // Update guest user last login
     guestUser.lastLoginAt = now;
@@ -601,7 +679,8 @@ export const verifyGuestPhoneOtp = async (rawPhone, otpCode, reqMeta = {}) => {
         role: 'Guest',
         user_id: `GUEST-${clean10.slice(-4)}`,
         allowedPages: ['/qr-scanner'],
-        expiresAt: guestUser.expiresAt
+        expiresAt: guestUser.expiresAt,
+        tokenVersion: guestUser.tokenVersion ?? 0
     };
 
     const token = generateUserToken(guestUserPayload);

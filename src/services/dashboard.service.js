@@ -5,6 +5,7 @@ import { Store } from '../models/store.model.js';
 import { Challan } from '../models/challan.model.js';
 import { ToolMovement } from '../models/toolMovement.model.js';
 import ToolAuditLog from '../models/toolAuditLog.model.js';
+import { escapeRegex, extractIdStrings, safeString } from '../utils/security.util.js';
 import { MissingTool } from '../models/missingTool.model.js';
 import { getVendorAssignedScope } from '../utils/vendorScope.js';
 import { triggerBackgroundChallanReconciliation } from './challan.service.js';
@@ -162,16 +163,18 @@ export const getDashboardStats = async (filters = {}, user = null) => {
         }
     }
 
-    if (division && division !== 'All') {
-        query.division = division;
+    const safeDivision = safeString(division, 'All');
+    if (safeDivision && safeDivision !== 'All') {
+        query.division = safeDivision;
     }
 
     if (hubId && hubId !== 'All' && mongoose.Types.ObjectId.isValid(hubId)) {
         query.hub = new mongoose.Types.ObjectId(hubId);
     }
 
-    if (category && category !== 'All') {
-        query.toolType = { $regex: `^${category}$`, $options: 'i' };
+    const safeCategory = safeString(category, 'All');
+    if (safeCategory && safeCategory !== 'All') {
+        query.toolType = { $regex: `^${escapeRegex(safeCategory)}$`, $options: 'i' };
     }
 
     if (startDate || endDate) {
@@ -741,12 +744,13 @@ export const getDashboardStats = async (filters = {}, user = null) => {
     return result;
 };
 
-export const extendToolLife = async (toolId, payload = {}) => {
+export const extendToolLife = async (toolId, payload = {}, user = null) => {
     // Invalidate cached dashboard stats immediately on tool status modification
     invalidateDashboardCache();
 
-    const { extensionYears = 1, inspectorName = 'Inspector', remarks = '' } = payload;
-    
+    const { extensionYears = 1, remarks = '' } = payload;
+    const inspectorName = user?.name || user?.username || user?.email || 'Inspector';
+
     let tool = null;
     if (mongoose.Types.ObjectId.isValid(toolId)) {
         tool = await Tool.findById(toolId);
@@ -760,6 +764,20 @@ export const extendToolLife = async (toolId, payload = {}) => {
     }
     if (!tool) {
         throw new Error('Tool not found');
+    }
+
+    if (user && user.role !== 'Admin') {
+        const allowedStoreIds = extractIdStrings(user.stores || []);
+        const allowedProjIds = extractIdStrings(user.projects || []);
+        const toolStore = String(tool.currentSite?._id || tool.currentSite || tool.store?._id || tool.store || '');
+        const toolProj = String(tool.project?._id || tool.project || '');
+        const matchesStore = allowedStoreIds.length > 0 && toolStore && allowedStoreIds.includes(toolStore);
+        const matchesProj = allowedProjIds.length > 0 && toolProj && allowedProjIds.includes(toolProj);
+        if (!matchesStore && !matchesProj) {
+            const err = new Error('Access denied: Tool is outside your assigned stores or projects.');
+            err.statusCode = 403;
+            throw err;
+        }
     }
 
     const extensionNum = parseInt(extensionYears, 10) || 1;

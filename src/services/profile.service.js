@@ -1,6 +1,7 @@
 import { Profile } from '../models/profile.model.js';
 import { FormDefinition } from '../models/formDefinition.model.js';
 import mongoose from 'mongoose';
+import { escapeRegex, safeString, stripDangerousKeys } from '../utils/security.util.js';
 
 /**
  * [SHARED] & [WEB] Profile Directory Service
@@ -13,7 +14,11 @@ import mongoose from 'mongoose';
  * [SHARED] getProfiles - Query profiles with role, status, and text search
  */
 export const getProfiles = async (params = {}, user = null) => {
-    const { profileType, page = 1, limit = 50, search = '', status = 'All' } = params;
+    const profileType = safeString(params.profileType, '');
+    const page = Math.max(1, parseInt(params.page, 10) || 1);
+    const limit = Math.min(200, Math.max(1, parseInt(params.limit, 10) || 50));
+    const search = escapeRegex(safeString(params.search, ''));
+    const status = safeString(params.status, 'All');
 
     const query = {};
 
@@ -288,13 +293,15 @@ export const createProfile = async (data, user = {}) => {
         role: creatorUser.role || data.createdBy?.role || 'Admin'
     };
 
+    const sanitizedData = stripDangerousKeys(data, ['documents', 'metrics', 'createdBy', 'password']);
+
     const profilePayload = {
-        ...data,
+        ...sanitizedData,
         code,
-        name: data.name ? data.name.trim() : 'Unnamed Profile',
-        gstNumber: data.gstNumber ? data.gstNumber.trim().toUpperCase() : '',
-        panNumber: data.panNumber ? data.panNumber.trim().toUpperCase() : '',
-        createdBy: (user && user._id) ? createdBy : (data.createdBy && data.createdBy.name ? data.createdBy : createdBy)
+        name: sanitizedData.name ? String(sanitizedData.name).trim() : 'Unnamed Profile',
+        gstNumber: sanitizedData.gstNumber ? String(sanitizedData.gstNumber).trim().toUpperCase() : '',
+        panNumber: sanitizedData.panNumber ? String(sanitizedData.panNumber).trim().toUpperCase() : '',
+        createdBy
     };
 
     const profile = new Profile(profilePayload);
@@ -305,8 +312,7 @@ export const createProfile = async (data, user = {}) => {
 };
 
 export const updateProfile = async (id, data, user = null) => {
-    // Prevent modification of profileType or password fields
-    delete data.password;
+    const sanitizedData = stripDangerousKeys(data, ['documents', 'metrics', 'createdBy', 'profileType', 'password']);
 
     const existing = await Profile.findById(id).lean();
     if (!existing) {
@@ -326,38 +332,38 @@ export const updateProfile = async (id, data, user = null) => {
     }
 
     // Validate updated data against dynamic form schema
-    const profileType = existing.profileType || data.profileType;
-    await validateProfileAgainstSchema(profileType, { ...existing, ...data });
+    const profileType = existing.profileType;
+    await validateProfileAgainstSchema(profileType, { ...existing, ...sanitizedData });
 
     // Validate phone & email format
-    if (data.contactPhone && String(data.contactPhone).trim()) {
-        const check = validateIndianMobile(String(data.contactPhone).trim(), 'Primary Phone Number');
+    if (sanitizedData.contactPhone && String(sanitizedData.contactPhone).trim()) {
+        const check = validateIndianMobile(String(sanitizedData.contactPhone).trim(), 'Primary Phone Number');
         if (!check.isValid) {
             const err = new Error(check.error);
             err.status = 400;
             throw err;
         }
     }
-    if (data.alternatePhone && String(data.alternatePhone).trim()) {
-        const check = validateIndianMobile(String(data.alternatePhone).trim(), 'Alternate Phone Number');
+    if (sanitizedData.alternatePhone && String(sanitizedData.alternatePhone).trim()) {
+        const check = validateIndianMobile(String(sanitizedData.alternatePhone).trim(), 'Alternate Phone Number');
         if (!check.isValid) {
             const err = new Error(check.error);
             err.status = 400;
             throw err;
         }
     }
-    if (data.contactEmail && String(data.contactEmail).trim()) {
-        const check = validateEmailAddress(String(data.contactEmail).trim(), 'Email Address');
+    if (sanitizedData.contactEmail && String(sanitizedData.contactEmail).trim()) {
+        const check = validateEmailAddress(String(sanitizedData.contactEmail).trim(), 'Email Address');
         if (!check.isValid) {
             const err = new Error(check.error);
             err.status = 400;
             throw err;
         }
     }
-    if (Array.isArray(data.keyPersonnel)) {
-        for (let i = 0; i < data.keyPersonnel.length; i++) {
-            const kp = data.keyPersonnel[i];
-            const prefix = data.keyPersonnel.length > 1 ? `Key Personnel #${i + 1} ` : '';
+    if (Array.isArray(sanitizedData.keyPersonnel)) {
+        for (let i = 0; i < sanitizedData.keyPersonnel.length; i++) {
+            const kp = sanitizedData.keyPersonnel[i];
+            const prefix = sanitizedData.keyPersonnel.length > 1 ? `Key Personnel #${i + 1} ` : '';
             if (kp.phone && String(kp.phone).trim()) {
                 const check = validateIndianMobile(String(kp.phone).trim(), `${prefix}Phone Number`);
                 if (!check.isValid) {
@@ -385,7 +391,7 @@ export const updateProfile = async (id, data, user = null) => {
         }
     }
 
-    const profile = await Profile.findByIdAndUpdate(id, data, { new: true, runValidators: true })
+    const profile = await Profile.findByIdAndUpdate(id, { $set: sanitizedData }, { new: true, runValidators: true })
         .populate('projects', 'name projectCode location')
         .populate('stores', 'name location');
     if (!profile) {

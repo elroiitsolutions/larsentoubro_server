@@ -34,9 +34,14 @@ export function createRateLimiter({
 
         if (!record || record.resetAt <= now) {
             record = { count: 0, resetAt: now + windowMs };
-            // Guard against unbounded map growth under heavy DDoS
+            // Guard against unbounded map growth under heavy traffic without wiping active counters
             if (hits.size > 50000) {
-                hits.clear();
+                for (const [existingKey, existingEntry] of hits.entries()) {
+                    if (existingEntry.resetAt <= now || hits.size > 40000) {
+                        hits.delete(existingKey);
+                    }
+                    if (hits.size <= 40000) break;
+                }
             }
             hits.set(key, record);
         }

@@ -11,6 +11,26 @@ import {
 } from '../config/tool-import-template.js';
 import { FormDefinition } from '../models/formDefinition.model.js';
 import { processImportJob, addJobListener, removeJobListener } from '../services/importWorker.service.js';
+import { escapeRegex, extractIdStrings } from '../utils/security.util.js';
+import mongoose from 'mongoose';
+
+const canUserAccessImportStore = (user, storeId) => {
+    if (!user) return false;
+    if (user.role === 'Vendor') return false;
+    if (user.role !== 'Admin' && user.hasInspectionAccess) return false;
+    if (user.role === 'Admin') return true;
+    const assignedStoreIds = extractIdStrings(user.stores || []);
+    return Boolean(storeId && assignedStoreIds.includes(String(storeId)));
+};
+
+const canUserAccessImportJob = (user, job, routeStoreId = null) => {
+    if (!user || !job) return false;
+    if (routeStoreId && job.store && String(job.store) !== String(routeStoreId)) return false;
+    if (user.role === 'Admin') return true;
+    if (user.role === 'Vendor' || user.hasInspectionAccess) return false;
+    if (job.store && canUserAccessImportStore(user, job.store)) return true;
+    return Boolean(job.createdBy && String(job.createdBy) === String(user._id));
+};
 
 /**
  * [SHARED] & [WEB] Import Controller
@@ -87,6 +107,12 @@ const formatImportDateValue = (val) => {
 const previewStoreToolsImport = async (req, res, next) => {
     try {
         const { storeId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(storeId)) {
+            return res.status(400).json({ success: false, message: 'Invalid store ID.' });
+        }
+        if (!canUserAccessImportStore(req.user, storeId)) {
+            return res.status(403).json({ success: false, message: 'Access denied. You cannot import tools into this store.' });
+        }
 
         const targetStore = await Store.findById(storeId).populate('project');
         if (!targetStore) {
@@ -244,13 +270,19 @@ const previewStoreToolsImport = async (req, res, next) => {
  */
 const getImportJobRecords = async (req, res, next) => {
     try {
-        const { jobId } = req.params;
-        const page = parseInt(req.query.page) || 1;
-        const pageSize = parseInt(req.query.pageSize) || 25;
+        const { storeId, jobId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(jobId)) {
+            return res.status(400).json({ success: false, message: 'Invalid import job ID' });
+        }
+        const page = Math.max(1, parseInt(req.query.page, 10) || 1);
+        const pageSize = Math.min(200, Math.max(1, parseInt(req.query.pageSize, 10) || 25));
 
         const job = await ImportJob.findById(jobId).lean();
         if (!job) {
             return res.status(404).json({ success: false, message: 'Import job not found' });
+        }
+        if (!canUserAccessImportJob(req.user, job, storeId)) {
+            return res.status(403).json({ success: false, message: 'Access denied to this import job' });
         }
 
         const startIndex = (page - 1) * pageSize;
@@ -280,11 +312,17 @@ const getImportJobRecords = async (req, res, next) => {
  */
 const getImportJobStatus = async (req, res, next) => {
     try {
-        const { jobId } = req.params;
+        const { storeId, jobId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(jobId)) {
+            return res.status(400).json({ success: false, message: 'Invalid import job ID' });
+        }
         const job = await ImportJob.findById(jobId).select('-records').lean();
 
         if (!job) {
             return res.status(404).json({ success: false, message: 'Import job not found' });
+        }
+        if (!canUserAccessImportJob(req.user, job, storeId)) {
+            return res.status(403).json({ success: false, message: 'Access denied to this import job' });
         }
 
         res.status(200).json({
@@ -304,6 +342,12 @@ const commitStoreToolsImport = async (req, res, next) => {
     try {
         const { storeId } = req.params;
         const { jobId } = req.body;
+        if (!mongoose.Types.ObjectId.isValid(storeId) || !mongoose.Types.ObjectId.isValid(jobId)) {
+            return res.status(400).json({ success: false, message: 'Invalid store ID or job ID.' });
+        }
+        if (!canUserAccessImportStore(req.user, storeId)) {
+            return res.status(403).json({ success: false, message: 'Access denied. You cannot commit imports for this store.' });
+        }
 
         const targetStore = await Store.findById(storeId).populate('project');
         if (!targetStore) {
@@ -313,6 +357,9 @@ const commitStoreToolsImport = async (req, res, next) => {
         const job = await ImportJob.findById(jobId);
         if (!job) {
             return res.status(404).json({ success: false, message: 'Import job not found.' });
+        }
+        if (!canUserAccessImportJob(req.user, job, storeId)) {
+            return res.status(403).json({ success: false, message: 'Access denied to this import job.' });
         }
 
         // Mark as processing
@@ -346,11 +393,17 @@ const commitStoreToolsImport = async (req, res, next) => {
  */
 const streamImportJobProgress = async (req, res, next) => {
     try {
-        const { jobId } = req.params;
+        const { storeId, jobId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(jobId)) {
+            return res.status(400).json({ success: false, message: 'Invalid import job ID' });
+        }
 
         const job = await ImportJob.findById(jobId).select('-records').lean();
         if (!job) {
             return res.status(404).json({ success: false, message: 'Import job not found' });
+        }
+        if (!canUserAccessImportJob(req.user, job, storeId)) {
+            return res.status(403).json({ success: false, message: 'Access denied to this import job' });
         }
 
         // Set up SSE headers
@@ -397,9 +450,15 @@ const getImportedJobTools = async (req, res, next) => {
         const offset = req.query.offset !== undefined ? parseInt(req.query.offset, 10) : undefined;
         const limit = req.query.limit !== undefined ? Math.min(200, parseInt(req.query.limit, 10)) : undefined;
 
+        if (!mongoose.Types.ObjectId.isValid(jobId)) {
+            return res.status(400).json({ success: false, message: 'Invalid import job ID' });
+        }
         const job = await ImportJob.findById(jobId).lean();
         if (!job) {
             return res.status(404).json({ success: false, message: 'Import job not found' });
+        }
+        if (!canUserAccessImportJob(req.user, job, storeId)) {
+            return res.status(403).json({ success: false, message: 'Access denied to this import job' });
         }
 
         const toolIds = job.createdToolIds || job.progress?.createdToolIds || [];
@@ -429,10 +488,11 @@ const getImportedJobTools = async (req, res, next) => {
         }
 
         if (search) {
+            const safeSearch = escapeRegex(search);
             query.$or = [
-                { toolId: { $regex: search, $options: 'i' } },
-                { description: { $regex: search, $options: 'i' } },
-                { toolCode: { $regex: search, $options: 'i' } }
+                { toolId: { $regex: safeSearch, $options: 'i' } },
+                { description: { $regex: safeSearch, $options: 'i' } },
+                { toolCode: { $regex: safeSearch, $options: 'i' } }
             ];
         }
 

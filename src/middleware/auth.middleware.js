@@ -4,6 +4,7 @@ import { env } from '../config/env.js';
 import { User } from '../models/user.model.js';
 import { Vendor } from '../models/vendor.model.js';
 import { GuestUser } from '../models/guestUser.model.js';
+import { AUTH_COOKIE_NAME, parseCookies } from '../utils/security.util.js';
 
 /**
  * [SHARED] Authentication & RBAC Middleware
@@ -22,15 +23,30 @@ const getGuestUser = (decoded = {}) => ({
     allowedPages: ['/qr-scanner']
 });
 
-const checkGuestExpired = async (user) => {
-    if (!user || user.role !== 'Guest' || !user.phone) return false;
+const checkGuestExpired = async (user, decodedTokenVersion = null) => {
+    if (!user || user.role !== 'Guest' || !user.phone) return true;
     try {
-        const guestDoc = await GuestUser.findOne({ phone: user.phone });
+        const guestDoc = await GuestUser.findOne({ phone: user.phone }).select('status expiresAt tokenVersion').lean();
         if (!guestDoc) return true;
         if (guestDoc.status === 'Expired' || guestDoc.status === 'Disabled') return true;
         if (new Date() >= new Date(guestDoc.expiresAt)) return true;
-    } catch (e) {}
-    return false;
+        if (decodedTokenVersion !== null && (decodedTokenVersion ?? 0) !== (guestDoc.tokenVersion ?? 0)) {
+            return true;
+        }
+        return false;
+    } catch {
+        // Fail closed on verification errors
+        return true;
+    }
+};
+
+const extractRequestToken = (req) => {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+        return authHeader.split(' ')[1];
+    }
+    const cookies = parseCookies(req.headers.cookie || '');
+    return cookies[AUTH_COOKIE_NAME] || null;
 };
 
 const enforceSubuserHierarchy = async (user) => {
@@ -93,18 +109,17 @@ export const attachUser = async (req, res, next) => {
             return next();
         }
 
-        let token;
-        const authHeader = req.headers.authorization;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-            token = authHeader.split(' ')[1];
-        }
+        const token = extractRequestToken(req);
 
         if (token) {
-            const decoded = jwt.verify(token, env.JWT_SECRET);
+            const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
             let user = null;
 
             if (decoded.role === 'Guest') {
-                user = getGuestUser(decoded);
+                const guestCandidate = getGuestUser(decoded);
+                if (!(await checkGuestExpired(guestCandidate, decoded.tv ?? 0))) {
+                    user = guestCandidate;
+                }
             } else if (mongoose.Types.ObjectId.isValid(decoded.id)) {
                 const dbUser = await User.findById(decoded.id)
                     .populate('projects', 'name code location')
@@ -123,7 +138,7 @@ export const attachUser = async (req, res, next) => {
                     .populate('projects', 'name code location')
                     .populate('stores', 'name code siteName')
                     .select('-password');
-                if (vendor && vendor.status !== 'Inactive' && vendor.status !== 'Suspended') {
+                if (vendor && vendor.status !== 'Inactive' && vendor.status !== 'Suspended' && (decoded.tv ?? 0) === (vendor.tokenVersion ?? 0)) {
                     user = {
                         _id: vendor._id,
                         id: vendor._id.toString(),
@@ -175,15 +190,7 @@ export const authenticate = async (req, res, next) => {
             return next();
         }
 
-        let token;
-        const authHeader = req.headers.authorization;
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-            token = authHeader.split(' ')[1];
-        }
-        // Fallback: accept token from query param (needed for SSE/EventSource which can't set headers)
-        if (!token && req.query.token) {
-            token = req.query.token;
-        }
+        const token = extractRequestToken(req);
 
         if (!token) {
             return res.status(401).json({
@@ -199,11 +206,17 @@ export const authenticate = async (req, res, next) => {
             });
         }
 
-        const decoded = jwt.verify(token, env.JWT_SECRET);
+        const decoded = jwt.verify(token, env.JWT_SECRET, { algorithms: ['HS256'] });
         let user = null;
 
         if (decoded.role === 'Guest') {
             user = getGuestUser(decoded);
+            if (await checkGuestExpired(user, decoded.tv ?? 0)) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Your guest account session is invalid or expired. Please log in again.'
+                });
+            }
         } else if (mongoose.Types.ObjectId.isValid(decoded.id)) {
             const dbUser = await User.findById(decoded.id)
                 .populate('projects', 'name code location')
@@ -239,6 +252,12 @@ export const authenticate = async (req, res, next) => {
                     return res.status(403).json({
                         success: false,
                         message: 'Vendor account is inactive. Please contact administrator.'
+                    });
+                }
+                if ((decoded.tv ?? 0) !== (vendor.tokenVersion ?? 0)) {
+                    return res.status(401).json({
+                        success: false,
+                        message: 'Vendor session has been invalidated. Please log in again.'
                     });
                 }
                 user = {

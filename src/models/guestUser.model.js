@@ -53,6 +53,10 @@ const guestUserSchema = new mongoose.Schema({
         default: 'Active',
         index: true
     },
+    tokenVersion: {
+        type: Number,
+        default: 0
+    },
     expiresAt: {
         type: Date,
         required: true,
