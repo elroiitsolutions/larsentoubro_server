@@ -184,7 +184,7 @@ export const getToolsByStoreId = async (req, res, next) => {
 export const getToolsByIds = async (req, res, next) => {
     try {
         const { toolIds } = req.body;
-        const tools = await toolService.getToolsByIds(toolIds);
+        const tools = await toolService.getToolsByIds(toolIds, req.user);
         res.status(200).json({ success: true, data: tools });
     } catch (error) {
         next(error);
@@ -249,7 +249,11 @@ export const createToolInStore = async (req, res, next) => {
         if (!verifyStoreAccess(req, storeId)) {
             return res.status(403).json({ success: false, message: 'Access denied. You are not assigned to this store.' });
         }
-        const result = await toolService.createToolInStore(req.body);
+        // Enforce storeId from URL param so non-admin users cannot override store/currentSite via req.body
+        const payload = storeId && storeId !== 'all'
+            ? { ...req.body, storeId, currentSite: storeId, store: storeId }
+            : req.body;
+        const result = await toolService.createToolInStore(payload);
         res.status(201).json({ success: true, data: result });
     } catch (error) {
         next(error);

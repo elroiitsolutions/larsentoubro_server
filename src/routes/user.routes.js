@@ -3,15 +3,16 @@ import { userController, userDocUpload } from '../controllers/user.controller.js
 import { validate } from '../middleware/validate.middleware.js';
 import { userValidator } from '../validators/user.validator.js';
 import { authenticate, requireAdmin, requireCreateUserPermission } from '../middleware/auth.middleware.js';
+import { authLimiter } from '../middleware/rateLimit.middleware.js';
 
 const router = Router();
 
 /**
  * [WEB] GET /api/users/documents/file/:filename
  * Serves uploaded user/subuser document files (PDF/images).
- * Exclusively consumed by Web Application user/subuser manager.
+ * Requires authentication.
  */
-router.get('/documents/file/:filename', userController.downloadDocumentFile);
+router.get('/documents/file/:filename', authenticate, requireCreateUserPermission, userController.downloadDocumentFile);
 
 // ==========================================
 // [SHARED] & [WEB] Authentication & Session Routes
@@ -21,33 +22,32 @@ router.get('/documents/file/:filename', userController.downloadDocumentFile);
  * [SHARED] POST /api/users/login - Authenticate with credentials and issue JWT
  * Used by Web (auth.service.ts) and Mobile (authService.ts).
  */
-router.post('/login', validate(userValidator.loginUser), userController.loginUser);
+router.post('/login', authLimiter, validate(userValidator.loginUser), userController.loginUser);
 
 /**
  * [SHARED] POST /api/users/request-otp - Send single-use 6-digit verification code to registered email
  */
-router.post('/request-otp', validate(userValidator.requestOtp), userController.requestOtp);
+router.post('/request-otp', authLimiter, validate(userValidator.requestOtp), userController.requestOtp);
 
 /**
  * [SHARED] POST /api/users/verify-otp - Verify 6-digit OTP code and receive JWT session
  */
-router.post('/verify-otp', validate(userValidator.verifyOtp), userController.verifyOtp);
+router.post('/verify-otp', authLimiter, validate(userValidator.verifyOtp), userController.verifyOtp);
 
 /**
- * [SHARED] POST /api/users/guest-login - Instant guest access for scanning/viewing tools
- * Used by Web and Mobile QR scanner view.
+ * [SHARED] POST /api/users/guest-login - Legacy endpoint disabled in favor of SMS OTP verification
  */
-router.post('/guest-login', userController.guestLogin);
+router.post('/guest-login', authLimiter, userController.guestLogin);
 
 /**
  * [SHARED] POST /api/users/guest/request-otp - Send single-use SMS OTP for Guest access
  */
-router.post('/guest/request-otp', userController.requestGuestOtp);
+router.post('/guest/request-otp', authLimiter, userController.requestGuestOtp);
 
 /**
  * [SHARED] POST /api/users/guest/verify-otp - Verify SMS OTP and issue scoped Guest JWT session
  */
-router.post('/guest/verify-otp', userController.verifyGuestOtp);
+router.post('/guest/verify-otp', authLimiter, userController.verifyGuestOtp);
 
 /**
  * [WEB] POST /api/users/logout - Logout user, revoke session, and clear cookie/token
@@ -90,7 +90,7 @@ router.post('/login-requests/:requestId/reject', authenticate, userController.re
  * [WEB] GET /api/users/online-users - List currently active online users (Admin)
  * Exclusively consumed by Web client admin header/dashboard.
  */
-router.get('/online-users', authenticate, userController.getOnlineUsers);
+router.get('/online-users', authenticate, requireAdmin, userController.getOnlineUsers);
 
 // ==========================================
 // [SHARED] Current User Profile & RBAC Refresh

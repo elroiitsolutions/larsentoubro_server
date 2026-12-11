@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import * as reportController from '../controllers/report.controller.js';
-import { authenticate, requireAdmin } from '../middleware/auth.middleware.js';
+import { authenticate, requireAdmin, requirePagePermission } from '../middleware/auth.middleware.js';
 
 const router = Router();
 
@@ -14,38 +14,38 @@ const router = Router();
 /**
  * [SHARED] GET /api/reports/tools - Tools Master Register report
  */
-router.get('/tools', authenticate, reportController.getToolsReport);
+router.get('/tools', authenticate, requirePagePermission('/reports'), reportController.getToolsReport);
 
 /**
  * [SHARED] GET /api/reports/challans - Delivery & Return Challans Register report
  */
-router.get('/challans', authenticate, reportController.getChallansReport);
+router.get('/challans', authenticate, requirePagePermission('/reports'), reportController.getChallansReport);
 
 /**
  * [SHARED] GET /api/reports/missing - Loss & Missing Tools Register report
  */
-router.get('/missing', authenticate, reportController.getMissingToolsReport);
+router.get('/missing', authenticate, requirePagePermission('/reports'), reportController.getMissingToolsReport);
 
 /**
  * [SHARED] GET /api/reports/inspections - Third-party Inspections & Statutory Compliance report
  */
-router.get('/inspections', authenticate, reportController.getInspectionsReport);
+router.get('/inspections', authenticate, requirePagePermission('/reports'), reportController.getInspectionsReport);
 
 /**
  * [SHARED] GET /api/reports/scrap - Scrap & Asset Disposal Register report
  */
-router.get('/scrap', authenticate, reportController.getScrapReport);
+router.get('/scrap', authenticate, requirePagePermission('/reports'), reportController.getScrapReport);
 
 /**
  * [SHARED] GET /api/reports/subcontractors - Subcontractor Custody Ledger report
  */
-router.get('/subcontractors', authenticate, reportController.getSubcontractorsReport);
+router.get('/subcontractors', authenticate, requirePagePermission('/reports'), reportController.getSubcontractorsReport);
 
 /**
  * [SHARED] GET /api/reports/export - Universal Export endpoint (Excel / CSV)
  * Query parameters: type (tools|challans|missing|inspections|scrap|subcontractors), format (excel|csv)
  */
-router.get('/export', authenticate, reportController.exportReport);
+router.get('/export', authenticate, requirePagePermission('/reports'), reportController.exportReport);
 
 /**
  * [SHARED] GET /api/reports/logins - Admin Login Activity & Audit Trail report

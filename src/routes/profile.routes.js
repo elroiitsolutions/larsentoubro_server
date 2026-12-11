@@ -4,15 +4,15 @@ import { authenticate, requirePagePermission } from '../middleware/auth.middlewa
 
 const router = express.Router();
 
+// All profile routes require authentication
+router.use(authenticate);
+
 /**
  * [WEB] GET /api/profiles/documents/file/:filename
  * Serves uploaded profile document files (PDF/images).
  * Exclusively consumed by Web Application profile browser.
  */
-router.get('/documents/file/:filename', profileController.downloadDocumentFile);
-
-// All other profile routes require authentication
-router.use(authenticate);
+router.get('/documents/file/:filename', requirePagePermission('/profiles'), profileController.downloadDocumentFile);
 
 /**
  * [SHARED] Profile Directory Management Routes

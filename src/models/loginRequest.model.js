@@ -1,4 +1,5 @@
 import mongoose from 'mongoose';
+import crypto from 'crypto';
 
 const loginRequestSchema = new mongoose.Schema({
     user: {
@@ -22,9 +23,13 @@ const loginRequestSchema = new mongoose.Schema({
     },
     status: {
         type: String,
-        enum: ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED'],
+        enum: ['PENDING', 'APPROVED', 'REJECTED', 'EXPIRED', 'CONSUMED'],
         default: 'PENDING',
         required: true
+    },
+    pollSecret: {
+        type: String,
+        default: () => crypto.randomBytes(24).toString('hex')
     },
     requestedAt: {
         type: Date,

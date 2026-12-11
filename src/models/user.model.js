@@ -89,6 +89,10 @@ const userSchema = new mongoose.Schema({
         ref: 'Store',
         default: []
     }],
+    tokenVersion: {
+        type: Number,
+        default: 0
+    },
     documents: [documentSchema]
 }, { timestamps: true, strict: false });
 

@@ -81,14 +81,20 @@ export const upload = multer({
     storage,
     limits: { fileSize: 25 * 1024 * 1024 }, // 25MB max file size limit
     fileFilter: (req, file, cb) => {
-        // Accept images, pdfs, office docs
-        const allowedTypes = /jpeg|jpg|png|gif|pdf|doc|docx|xls|xlsx|csv|zip/;
-        const extname = allowedTypes.test(path.extname(file.originalname).toLowerCase());
-        const mimetype = allowedTypes.test(file.mimetype) || file.mimetype.includes('pdf') || file.mimetype.includes('document') || file.mimetype.includes('sheet') || file.mimetype.includes('image');
-        if (extname || mimetype) {
+        const ext = path.extname(file.originalname || '').toLowerCase();
+        const mime = (file.mimetype || '').toLowerCase();
+
+        // Explicitly block active web/executable content (SVG XSS, HTML, JS)
+        if (/^\.(svg|html|htm|xhtml|xml|js|mjs|cjs|php|exe|bat|cmd|sh|ps1)$/i.test(ext) || mime.includes('svg') || mime.includes('html')) {
+            return cb(new Error('Invalid or unsafe file format.'));
+        }
+
+        const allowedExt = /^\.(jpeg|jpg|png|gif|webp|pdf|doc|docx|xls|xlsx|csv|zip)$/i.test(ext);
+        const allowedMime = /^(image\/(jpeg|jpg|png|gif|webp)|application\/(pdf|msword|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet)|vnd\.ms-excel|zip|x-zip-compressed|octet-stream)|text\/csv)$/i.test(mime);
+        if (allowedExt && allowedMime) {
             return cb(null, true);
         }
-        cb(new Error('Invalid file format. Allowed formats: PDF, Images, Word, Excel, ZIP'));
+        cb(new Error('Invalid file format. Allowed formats: PDF, Images (JPG/PNG/GIF/WEBP), Word, Excel, CSV, ZIP'));
     }
 });
 
@@ -245,17 +251,30 @@ export const deleteDocument = async (req, res, next) => {
  */
 export const downloadDocumentFile = async (req, res, next) => {
     try {
-        const { filename } = req.params;
-        const candidatePaths = [
-            path.join(vendorUploadsDir, filename),
-            path.join(scrapDealerUploadsDir, filename),
-            path.join(supplierUploadsDir, filename),
-            path.join(uploadsDir, filename)
+        const safeFilename = path.basename(String(req.params.filename || '').trim());
+        if (!safeFilename || safeFilename === '.' || safeFilename === '..') {
+            return res.status(400).json({ success: false, message: 'Invalid filename' });
+        }
+
+        const candidateDirs = [
+            vendorUploadsDir,
+            scrapDealerUploadsDir,
+            supplierUploadsDir,
+            uploadsDir
         ];
 
-        for (const candidate of candidatePaths) {
-            if (fs.existsSync(candidate)) {
-                return res.sendFile(candidate);
+        for (const baseDir of candidateDirs) {
+            const resolvedBase = path.resolve(baseDir);
+            const resolvedFile = path.resolve(resolvedBase, safeFilename);
+            if (!resolvedFile.startsWith(resolvedBase + path.sep)) {
+                return res.status(400).json({ success: false, message: 'Invalid file path' });
+            }
+            if (fs.existsSync(resolvedFile)) {
+                res.setHeader('X-Content-Type-Options', 'nosniff');
+                const ext = path.extname(safeFilename).toLowerCase();
+                const isSafeInline = ['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext);
+                res.setHeader('Content-Disposition', `${isSafeInline ? 'inline' : 'attachment'}; filename="${safeFilename.replace(/"/g, '')}"`);
+                return res.sendFile(resolvedFile);
             }
         }
 

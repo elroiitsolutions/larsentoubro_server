@@ -12,12 +12,18 @@ class RealtimeService extends EventEmitter {
         this.onlineUserIds = new Set();
     }
 
-    // Register SSE Client Connection
-    addClient(clientId, res, user = null) {
-        const role = user?.role || 'User';
+    // Register SSE Client Connection (scoped to authenticated user or verified requestId)
+    addClient(clientId, res, user = null, requestId = null) {
+        const role = user?.role || null;
         const userId = user?.id || user?._id || null;
 
-        this.sseClients.set(clientId, { res, userId: String(userId), role, user });
+        this.sseClients.set(clientId, {
+            res,
+            userId: userId ? String(userId) : null,
+            role,
+            user,
+            requestId: requestId ? String(requestId) : null
+        });
         if (userId) {
             this.onlineUserIds.add(String(userId));
             this.broadcastOnlineUsers();
@@ -53,13 +59,23 @@ class RealtimeService extends EventEmitter {
             event: 'online_users_updated',
             data: { onlineUsers: this.getOnlineUserIds() }
         };
-        this.broadcastAll(payload);
+        const dataStr = `data: ${JSON.stringify(payload)}\n\n`;
+        // Only broadcast online user presence to authenticated clients
+        this.sseClients.forEach(({ res, userId }) => {
+            if (!userId) return;
+            try {
+                res.write(dataStr);
+            } catch (e) {
+                // Ignore write errors for closed sockets
+            }
+        });
     }
 
-    // Send payload to all connected Clients
+    // Send payload to all authenticated Clients
     broadcastAll(payload) {
         const dataStr = `data: ${JSON.stringify(payload)}\n\n`;
-        this.sseClients.forEach(({ res }) => {
+        this.sseClients.forEach(({ res, userId }) => {
+            if (!userId) return;
             try {
                 res.write(dataStr);
             } catch (e) {
@@ -96,15 +112,22 @@ class RealtimeService extends EventEmitter {
         });
     }
 
-    // Send payload to specific request or user
+    // Send payload strictly to clients subscribed to that specific requestId (never leak tokens globally)
     notifyRequest(requestId, event, data) {
-        const payload = { event, data, requestId };
+        const safeData = { ...data };
+        // Never transmit JWT tokens over SSE; clients exchange pollSecret via checkLoginRequestStatus
+        if (safeData.token) {
+            delete safeData.token;
+        }
+        const payload = { event, data: safeData, requestId: String(requestId) };
         const dataStr = `data: ${JSON.stringify(payload)}\n\n`;
 
-        this.sseClients.forEach(({ res }) => {
-            try {
-                res.write(dataStr);
-            } catch (e) {}
+        this.sseClients.forEach(({ res, requestId: clientRequestId }) => {
+            if (clientRequestId && clientRequestId === String(requestId)) {
+                try {
+                    res.write(dataStr);
+                } catch (e) {}
+            }
         });
     }
 }

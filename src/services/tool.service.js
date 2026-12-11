@@ -1363,12 +1363,27 @@ const getDeletedTools = async (params = {}) => {
     };
 };
 
+const buildUserStoreFilter = (user) => {
+    if (!user || user.role === 'Admin') return {};
+    if (Array.isArray(user.stores) && user.stores.length > 0) {
+        const storeIds = user.stores.map(s => (typeof s === 'object' && s._id ? s._id : s));
+        return {
+            $or: [
+                { currentSite: { $in: storeIds } },
+                { store: { $in: storeIds } }
+            ]
+        };
+    }
+    return {};
+};
+
 const bulkScrapTools = async ({ toolIds, reason = '', user }) => {
     if (!Array.isArray(toolIds) || toolIds.length === 0) {
         throw new Error('Please select at least one tool to scrap');
     }
 
-    const tools = await Tool.find({ _id: { $in: toolIds } });
+    const storeFilter = buildUserStoreFilter(user);
+    const tools = await Tool.find({ _id: { $in: toolIds }, ...storeFilter });
     if (!tools || tools.length === 0) {
         throw new Error('No tools found for the selected IDs');
     }
@@ -1513,8 +1528,9 @@ const markToolsAsPrinted = async ({ toolIds, user }) => {
         email: user?.email || 'system@landt.com'
     };
 
+    const storeFilter = buildUserStoreFilter(user);
     const result = await Tool.updateMany(
-        { _id: { $in: toolIds } },
+        { _id: { $in: toolIds }, ...storeFilter },
         {
             $set: {
                 isPrinted: true,
@@ -1549,8 +1565,9 @@ const unmarkToolsAsPrinted = async ({ toolIds, user }) => {
         email: user?.email || 'system@landt.com'
     };
 
+    const storeFilter = buildUserStoreFilter(user);
     const result = await Tool.updateMany(
-        { _id: { $in: toolIds } },
+        { _id: { $in: toolIds }, ...storeFilter },
         {
             $set: {
                 isPrinted: false,
@@ -2789,17 +2806,42 @@ const inspectTools = async ({ toolIds, result, action, validation, remarks = '',
  * [APP] getToolsByIds - Batch query tools by array of tool ObjectIds
  * Exclusively consumed by Mobile App (larsentoubro-app/src/features/tools/services/toolService.ts).
  */
-const getToolsByIds = async (toolIds) => {
+const getToolsByIds = async (toolIds, actor = null) => {
     if (!Array.isArray(toolIds) || toolIds.length === 0) {
         return [];
     }
-    return Tool.find({
+    const query = {
         _id: { $in: toolIds },
         $or: [
             { isDeleted: { $ne: true } },
             { isScrapped: true }
         ]
-    })
+    };
+
+    if (actor && actor.role !== 'Admin') {
+        if (actor.role === 'Vendor') {
+            const scope = await getVendorAssignedScope(actor);
+            if (!scope.assignedToolObjectIds || scope.assignedToolObjectIds.length === 0) {
+                return [];
+            }
+            const allowedSet = new Set(scope.assignedToolObjectIds.map(id => String(id)));
+            const scopedIds = toolIds.filter(id => allowedSet.has(String(id)));
+            if (scopedIds.length === 0) return [];
+            query._id = { $in: scopedIds };
+        } else if (Array.isArray(actor.stores) && actor.stores.length > 0) {
+            const storeIds = actor.stores.map(s => (typeof s === 'object' && s._id ? s._id : s));
+            query.$and = [
+                {
+                    $or: [
+                        { currentSite: { $in: storeIds } },
+                        { store: { $in: storeIds } }
+                    ]
+                }
+            ];
+        }
+    }
+
+    return Tool.find(query)
     .populate('project', 'name projectCode')
     .populate('currentSite', 'name location storeCode')
     .lean();

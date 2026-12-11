@@ -41,7 +41,16 @@ const generateZodSchema = (fields) => {
            if (v.type === 'maxLength') fieldSchema = fieldSchema.max(v.value, { message: v.message });
            if (v.type === 'email' || field.type === 'email') fieldSchema = fieldSchema.regex(/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+$/i, { message: v.message || "Email address must contain '@' and '.'" });
            if (v.type === 'url') fieldSchema = fieldSchema.url({ message: v.message });
-           if (v.type === 'regex') fieldSchema = fieldSchema.regex(new RegExp(v.value), { message: v.message });
+           if (v.type === 'regex' && typeof v.value === 'string' && v.value.length <= 200) {
+             try {
+               // Reject obvious nested-quantifier ReDoS patterns
+               if (!/(\+|\*|\{[^}]*\})\s*\)[\s\S]*(\+|\*|\{[^}]*\})/.test(v.value)) {
+                 fieldSchema = fieldSchema.regex(new RegExp(v.value), { message: v.message });
+               }
+             } catch {
+               // Skip invalid regex definition safely
+             }
+           }
            // Alphanumeric support (never enforce on date or calendar fields)
            if (v.type === 'alphanumeric' && !isDateField && fieldTypeLower !== 'email' && fieldTypeLower !== 'url') {
              fieldSchema = fieldSchema.regex(/^[a-zA-Z0-9\s]*$/, { message: v.message || 'Must be alphanumeric' });

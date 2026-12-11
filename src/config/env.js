@@ -76,6 +76,7 @@ export const env = {
     MONGO_URI: process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/lt',
     NODE_ENV: nodeEnv,
     JWT_SECRET: validateJwtSecret(process.env.JWT_SECRET, nodeEnv),
+    CORS_ORIGINS: process.env.CORS_ORIGINS || '',
     SMTP_HOST: process.env.SMTP_HOST || '',
     SMTP_PORT: parseInt(process.env.SMTP_PORT || '587', 10),
     SMTP_SECURE: process.env.SMTP_SECURE === 'true',

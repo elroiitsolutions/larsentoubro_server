@@ -92,9 +92,29 @@ export const getChallans = async (req, res, next) => {
 /**
  * [SHARED] getChallanById - Get full challan details and tool items by ID
  */
+const canAccessChallan = (challan, user) => {
+    if (!user || user.role === 'Admin') return true;
+    if (user.role === 'Vendor') {
+        const vendorId = String(user._id || user.id || '');
+        const challanVendorId = String(challan.vendor?._id || challan.vendor || '');
+        const userVendorCode = String(user.vendorCode || '').trim().toUpperCase();
+        const challanVendorCode = String(challan.vendorCode || challan.vendor?.vendorCode || '').trim().toUpperCase();
+        return (vendorId && challanVendorId === vendorId) || (userVendorCode && challanVendorCode === userVendorCode);
+    }
+    if (Array.isArray(user.stores) && user.stores.length > 0) {
+        const challanStoreId = String(challan.store?._id || challan.store || challan.sourceStore?._id || challan.sourceStore || '');
+        if (!challanStoreId) return true;
+        return user.stores.some((s) => String(s?._id || s) === challanStoreId);
+    }
+    return true;
+};
+
 export const getChallanById = async (req, res, next) => {
     try {
         const challan = await challanService.getChallanById(req.params.id);
+        if (!canAccessChallan(challan, req.user)) {
+            return res.status(403).json({ success: false, message: 'Access denied. You do not have access to this challan.' });
+        }
         res.status(200).json({ success: true, data: challan });
     } catch (error) {
         next(error);
@@ -106,6 +126,13 @@ export const getChallanById = async (req, res, next) => {
  */
 export const updateDeliveryChallan = async (req, res, next) => {
     try {
+        if (req.user && (req.user.role === 'Vendor' || req.user.hasInspectionAccess && req.user.role !== 'Admin')) {
+            return res.status(403).json({ success: false, message: 'Access denied. You cannot modify delivery challans.' });
+        }
+        const existing = await challanService.getChallanById(req.params.id);
+        if (!canAccessChallan(existing, req.user)) {
+            return res.status(403).json({ success: false, message: 'Access denied. You do not have access to this challan.' });
+        }
         const challan = await challanService.updateDeliveryChallan(req.params.id, req.body, req.user || {});
         res.status(200).json({ success: true, data: challan, message: 'Delivery Challan updated successfully' });
     } catch (error) {
@@ -132,6 +159,13 @@ export const logPdfDownload = async (req, res, next) => {
  */
 export const cancelDeliveryChallan = async (req, res, next) => {
     try {
+        if (req.user && (req.user.role === 'Vendor' || (req.user.hasInspectionAccess && req.user.role !== 'Admin'))) {
+            return res.status(403).json({ success: false, message: 'Access denied. You cannot cancel delivery challans.' });
+        }
+        const existing = await challanService.getChallanById(req.params.id);
+        if (!canAccessChallan(existing, req.user)) {
+            return res.status(403).json({ success: false, message: 'Access denied. You do not have access to this challan.' });
+        }
         const { reason } = req.body;
         const challan = await challanService.cancelDeliveryChallan(req.params.id, reason, req.user || {});
         res.status(200).json({ success: true, data: challan, message: 'Delivery Challan cancelled successfully and tools reverted to Available' });
@@ -148,6 +182,9 @@ export const downloadChallanPdf = async (req, res, next) => {
         const challan = await challanService.getChallanById(req.params.id);
         if (!challan) {
             return res.status(404).json({ success: false, message: 'Challan not found' });
+        }
+        if (!canAccessChallan(challan, req.user)) {
+            return res.status(403).json({ success: false, message: 'Access denied. You do not have access to this challan.' });
         }
 
         const safeNumber = String(challan.challanNumber || challan._id || 'Challan').replace(/[/\\?%*:|"<>]/g, '-');
