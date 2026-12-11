@@ -2495,6 +2495,8 @@ const transferTools = async ({ sourceStoreId, destinationStoreId, toolIds, remar
             to: `${newStoreName} (${destinationStore.storeCode || 'STORE'})`,
             referenceNumber: transferRef,
             date: new Date(),
+            userId: user?._id || null,
+            userEmail: user?.email || 'system@landt.com',
             user: user?.name || user?.username || 'System User',
             remarks: remarks.trim() || `Transferred from ${oldStoreName} to ${newStoreName}`
         });
