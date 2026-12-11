@@ -1,5 +1,6 @@
 import { Tool } from '../models/tool.model.js';
 import { ImportJob } from '../models/importJob.model.js';
+import { User } from '../models/user.model.js';
 import ToolIdGenerator from '../utils/tool-id.js';
 import { computeToolExpiryDate } from './tool.service.js';
 
@@ -69,6 +70,18 @@ export const processImportJob = async (jobId, targetStore) => {
             return;
         }
 
+        let creatorSnapshot = null;
+        if (job.createdBy) {
+            const creatorDoc = await User.findById(job.createdBy).select('_id name email').lean().catch(() => null);
+            if (creatorDoc) {
+                creatorSnapshot = {
+                    _id: creatorDoc._id,
+                    name: creatorDoc.name || '',
+                    email: creatorDoc.email || ''
+                };
+            }
+        }
+
         // Filter to only valid records
         const validRecords = job.records.filter(r => r.isValid);
         const totalToProcess = validRecords.length;
@@ -114,7 +127,8 @@ export const processImportJob = async (jobId, targetStore) => {
                     project: targetStore.project ? targetStore.project._id : targetStore._id,
                     currentSite: targetStore._id,
                     projectName: targetStore.project ? (targetStore.project.name || targetStore.project.projectName || '') : '',
-                    storeName: targetStore.name || ''
+                    storeName: targetStore.name || '',
+                    ...(creatorSnapshot ? { createdBy: creatorSnapshot } : {})
                 };
 
                 // Remove preview-only & internal fields

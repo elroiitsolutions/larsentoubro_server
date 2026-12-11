@@ -246,10 +246,17 @@ export const createToolInStore = async (req, res, next) => {
             return res.status(403).json({ success: false, message: 'Access denied. You are not assigned to this store.' });
         }
         // Enforce storeId from URL param so non-admin users cannot override store/currentSite via req.body
-        const payload = storeId && storeId !== 'all'
+        const basePayload = storeId && storeId !== 'all'
             ? { ...req.body, storeId, currentSite: storeId, store: storeId }
-            : req.body;
-        const result = await toolService.createToolInStore(payload);
+            : { ...req.body };
+        if (req.user && !basePayload.createdBy) {
+            basePayload.createdBy = {
+                _id: req.user._id || null,
+                name: req.user.name || req.user.username || 'System User',
+                email: req.user.email || ''
+            };
+        }
+        const result = await toolService.createToolInStore(basePayload);
         res.status(201).json({ success: true, data: result });
     } catch (error) {
         next(error);

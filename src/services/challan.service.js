@@ -1286,6 +1286,8 @@ export const createReturnChallan = async (data, user = {}) => {
                     dcNumber: referenceDc.challanNumber,
                     rcNumber: challanNumber,
                     missingDate: new Date(),
+                    reportedById: createdBy._id,
+                    reportedByEmail: createdBy.email,
                     reportedBy: createdBy.name,
                     remarks: item.remarks || 'Tool not returned against Delivery Challan',
                     status: 'Missing'
