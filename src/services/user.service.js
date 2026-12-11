@@ -1,4 +1,5 @@
 import { User } from '../models/user.model.js';
+import { safeString, stripDangerousKeys } from '../utils/security.util.js';
 
 /**
  * [SHARED] User Service
@@ -85,11 +86,7 @@ const enforcePagePermissions = (data, existingRole = 'User', existingAllowedPage
 };
 
 const createUser = async (userData) => {
-    const safeData = { ...userData };
-    delete safeData._id;
-    delete safeData.__v;
-    delete safeData.tokenVersion;
-    delete safeData.documents;
+    const safeData = stripDangerousKeys(userData, ['documents']);
     enforcePagePermissions(safeData, safeData.role || 'User');
     if (!safeData.user_id || !String(safeData.user_id).trim()) {
         let generatedId = 'EMP-' + Math.floor(10000 + Math.random() * 90000);
@@ -122,7 +119,7 @@ const createSubuser = async (subuserData, actor) => {
         throw new Error('User does not have permission to create subusers.');
     }
 
-    const data = { ...subuserData };
+    const data = stripDangerousKeys(subuserData, ['documents', 'role', 'parentUser', 'canCreateUser']);
     data.role = 'Subuser';
     data.parentUser = parentUser._id;
     data.canCreateUser = false; // Subusers can never create users
@@ -185,10 +182,11 @@ const getUsers = async (actor = null, query = {}) => {
         // Data isolation: non-admin users only see subusers created by them
         filter.parentUser = actor._id;
     } else {
+        const safeRole = safeString(query.role, '');
         if (query.type === 'internal' || query.type === 'organization') {
             filter.role = { $in: ['Admin', 'User'] };
-        } else if (query.role) {
-            filter.role = query.role;
+        } else if (safeRole) {
+            filter.role = safeRole;
         } else if (query.includeVendors === 'true') {
             // Keep all roles
         } else {
@@ -229,11 +227,13 @@ const getUserById = async (id, actor = null) => {
 
     if (!user) return null;
 
-    // Enforce data isolation if actor is non-admin and viewing another user's subuser
-    if (actor && actor.role !== 'Admin' && user.role === 'Subuser') {
+    // Enforce data isolation for non-admin actors: allow viewing only self or owned Subusers
+    if (actor && actor.role !== 'Admin') {
+        const isSelf = String(user._id) === String(actor._id);
         const parentId = user.parentUser?._id || user.parentUser;
-        if (String(parentId) !== String(actor._id) && String(user._id) !== String(actor._id)) {
-            throw new Error('Access denied. You do not have permission to view this subuser.');
+        const isOwnedSubuser = user.role === 'Subuser' && parentId && String(parentId) === String(actor._id);
+        if (!isSelf && !isOwnedSubuser) {
+            throw new Error('Access denied. You do not have permission to view this user profile.');
         }
     }
 
@@ -248,11 +248,7 @@ const getUserByEmail = async (email) => {
 };
 
 const updateUser = async (id, updateData, actor = null) => {
-    const data = { ...updateData };
-    delete data._id;
-    delete data.__v;
-    delete data.tokenVersion;
-    delete data.documents;
+    const data = stripDangerousKeys(updateData, ['documents']);
     if (data.password && data.password.trim() === '') {
         delete data.password;
     }

@@ -1,5 +1,6 @@
 import * as challanService from '../services/challan.service.js';
 import * as challanPdfService from '../services/challanPdf.service.js';
+import { extractIdStrings } from '../utils/security.util.js';
 
 /**
  * [SHARED] & [APP] Challan Controller
@@ -48,6 +49,12 @@ export const createScrapDeliveryChallan = async (req, res, next) => {
  */
 export const createReturnChallan = async (req, res, next) => {
     try {
+        if (req.user && (req.user.role === 'Vendor' || (req.user.hasInspectionAccess && req.user.role !== 'Admin'))) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access denied: You do not have permission to create return challans.'
+            });
+        }
         const challan = await challanService.createReturnChallan(req.body, req.user || {});
         res.status(201).json({ success: true, data: challan, message: 'Return Challan created successfully' });
     } catch (error) {
@@ -93,7 +100,8 @@ export const getChallans = async (req, res, next) => {
  * [SHARED] getChallanById - Get full challan details and tool items by ID
  */
 const canAccessChallan = (challan, user) => {
-    if (!user || user.role === 'Admin') return true;
+    if (!user) return false;
+    if (user.role === 'Admin') return true;
     if (user.role === 'Vendor') {
         const vendorId = String(user._id || user.id || '');
         const challanVendorId = String(challan.vendor?._id || challan.vendor || '');
@@ -101,12 +109,25 @@ const canAccessChallan = (challan, user) => {
         const challanVendorCode = String(challan.vendorCode || challan.vendor?.vendorCode || '').trim().toUpperCase();
         return (vendorId && challanVendorId === vendorId) || (userVendorCode && challanVendorCode === userVendorCode);
     }
-    if (Array.isArray(user.stores) && user.stores.length > 0) {
-        const challanStoreId = String(challan.store?._id || challan.store || challan.sourceStore?._id || challan.sourceStore || '');
-        if (!challanStoreId) return true;
-        return user.stores.some((s) => String(s?._id || s) === challanStoreId);
+    const userStoreIds = extractIdStrings(user.stores || []);
+    const userProjectIds = extractIdStrings(user.projects || []);
+    const challanStoreIds = [
+        challan.store?._id || challan.store,
+        challan.sourceStore?._id || challan.sourceStore,
+        challan.destinationStore?._id || challan.destinationStore
+    ].filter(Boolean).map(String);
+    const challanProjId = String(challan.project?._id || challan.project || '');
+
+    if (userStoreIds.length > 0 && challanStoreIds.some((sid) => userStoreIds.includes(sid))) {
+        return true;
     }
-    return true;
+    if (userProjectIds.length > 0 && challanProjId && userProjectIds.includes(challanProjId)) {
+        return true;
+    }
+    if (challan.createdBy?._id && String(challan.createdBy._id) === String(user._id || user.id || '')) {
+        return true;
+    }
+    return false;
 };
 
 export const getChallanById = async (req, res, next) => {

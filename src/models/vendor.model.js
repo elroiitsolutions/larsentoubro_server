@@ -12,6 +12,7 @@ const vendorSchema = new mongoose.Schema({
     contactEmail: { type: String, default: '' },
     gstNumber: { type: String, default: '' },
     status: { type: String, enum: ['Active', 'Inactive'], default: 'Active' },
+    tokenVersion: { type: Number, default: 0 },
     projects: [{
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Project',
@@ -51,8 +52,7 @@ vendorSchema.pre('save', async function (next) {
 
 // Method to verify password
 vendorSchema.methods.comparePassword = async function (candidatePassword) {
-    if (!this.password) return false;
-    if (this.password === candidatePassword) return true; // Direct match fallback if unhashed
+    if (!this.password || typeof candidatePassword !== 'string') return false;
     return await bcrypt.compare(candidatePassword, this.password);
 };
 

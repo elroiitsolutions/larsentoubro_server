@@ -9,11 +9,11 @@ import * as profileService from './profile.service.js';
 /**
  * [WEB] getVendors - Query vendor profiles with search, filter, and pagination
  */
-export const getVendors = async (params = {}) => {
+export const getVendors = async (params = {}, user = null) => {
     const result = await profileService.getProfiles({
         ...params,
         profileType: 'Subcontractor'
-    });
+    }, user);
 
     const mappedData = (result.data || []).map(p => ({
         _id: p._id.toString(),
@@ -41,8 +41,8 @@ export const getVendors = async (params = {}) => {
     };
 };
 
-export const getVendorById = async (id) => {
-    const profile = await profileService.getProfileById(id);
+export const getVendorById = async (id, user = null) => {
+    const profile = await profileService.getProfileById(id, user);
     return {
         ...profile,
         vendorCode: profile.code,
@@ -50,32 +50,33 @@ export const getVendorById = async (id) => {
     };
 };
 
-export const createVendor = async (data) => {
+export const createVendor = async (data, user = null) => {
     const profilePayload = {
         ...data,
         profileType: 'Subcontractor',
         code: data.vendorCode || data.code
     };
-    const created = await profileService.createProfile(profilePayload);
+    const created = await profileService.createProfile(profilePayload, user);
     return {
         ...created.toObject(),
         vendorCode: created.code
     };
 };
 
-export const updateVendor = async (id, data) => {
-    if (data.vendorCode) {
-        data.code = data.vendorCode;
+export const updateVendor = async (id, data, user = null) => {
+    const payload = { ...data };
+    if (payload.vendorCode) {
+        payload.code = payload.vendorCode;
     }
-    const updated = await profileService.updateProfile(id, data);
+    const updated = await profileService.updateProfile(id, payload, user);
     return {
         ...updated.toObject(),
         vendorCode: updated.code
     };
 };
 
-export const deleteVendor = async (id) => {
-    return await profileService.deleteProfile(id);
+export const deleteVendor = async (id, user = null) => {
+    return await profileService.deleteProfile(id, user);
 };
 
 export const updateVendorMetrics = async (vendorId, deltas = {}, session = null) => {

@@ -11,6 +11,40 @@ import { Store } from '../models/store.model.js';
 import { User } from '../models/user.model.js';
 import * as vendorService from './vendor.service.js';
 import * as profileService from './profile.service.js';
+import { extractIdStrings, pickAllowedFields, escapeRegex, safeString, safeSortField } from '../utils/security.util.js';
+
+const assertUserCanManageStoreAndTools = (user, storeId, tools = []) => {
+    if (!user || !user._id) return;
+    if (user.role === 'Admin') return;
+    if (user.role === 'Vendor') {
+        const err = new Error('Access denied: Vendors cannot create or modify challans.');
+        err.statusCode = 403;
+        throw err;
+    }
+    const allowedStoreIds = extractIdStrings(user.stores || []);
+    const allowedProjIds = extractIdStrings(user.projects || []);
+    if (allowedStoreIds.length === 0 && allowedProjIds.length === 0) {
+        const err = new Error('Access denied: No stores or projects assigned to your account.');
+        err.statusCode = 403;
+        throw err;
+    }
+    if (storeId && allowedStoreIds.length > 0 && !allowedStoreIds.includes(String(storeId))) {
+        const err = new Error('Access denied: You are not assigned to the selected store.');
+        err.statusCode = 403;
+        throw err;
+    }
+    for (const tool of tools) {
+        const toolStore = String(tool.currentSite?._id || tool.currentSite || tool.store?._id || tool.store || '');
+        const toolProj = String(tool.project?._id || tool.project || '');
+        const hasStore = allowedStoreIds.length > 0 && toolStore && allowedStoreIds.includes(toolStore);
+        const hasProj = allowedProjIds.length > 0 && toolProj && allowedProjIds.includes(toolProj);
+        if (!hasStore && !hasProj) {
+            const err = new Error(`Access denied: Tool ${tool.toolId || tool._id} does not belong to your assigned stores or projects.`);
+            err.statusCode = 403;
+            throw err;
+        }
+    }
+};
 
 const clearDashboardCache = () => {
     import('./dashboard.service.js').then((m) => m.invalidateDashboardCache?.()).catch(() => {});
@@ -455,6 +489,7 @@ export const createDeliveryChallan = async (data, user = {}) => {
 
     const toolIds = items.map(i => i.tool);
     const toolsToCheck = await Tool.find({ _id: { $in: toolIds } });
+    assertUserCanManageStoreAndTools(user, storeId, toolsToCheck);
 
     // Ensure all tools are printed before allowing DC creation
     const unprintedTools = toolsToCheck.filter(t => !t.isPrinted);
@@ -742,6 +777,7 @@ export const createScrapDeliveryChallan = async (data, user = {}) => {
 
     const toolIds = items.map(i => i.tool);
     const toolsToCheck = await Tool.find({ _id: { $in: toolIds } });
+    assertUserCanManageStoreAndTools(user, storeId, toolsToCheck);
 
     const alreadyDisposed = toolsToCheck.filter(t => t.isDisposed);
     if (alreadyDisposed.length > 0) {
@@ -933,6 +969,22 @@ export const createReturnChallan = async (data, user = {}) => {
     const referenceDc = await Challan.findById(referenceDcId);
     if (!referenceDc) {
         throw new Error('Reference Delivery Challan not found');
+    }
+
+    const refStoreId = referenceDc.store?._id || referenceDc.store || referenceDc.sourceStore?._id || referenceDc.sourceStore || null;
+    assertUserCanManageStoreAndTools(user, refStoreId, []);
+    if (user && user._id && user.role !== 'Admin') {
+        const allowedStoreIds = extractIdStrings(user.stores || []);
+        const allowedProjIds = extractIdStrings(user.projects || []);
+        const refProjId = String(referenceDc.project?._id || referenceDc.project || '');
+        const matchesStore = refStoreId && allowedStoreIds.includes(String(refStoreId));
+        const matchesProj = refProjId && allowedProjIds.includes(refProjId);
+        const matchesCreator = referenceDc.createdBy?._id && String(referenceDc.createdBy._id) === String(user._id);
+        if (!matchesStore && !matchesProj && !matchesCreator) {
+            const err = new Error('Access denied: You do not have access to this Delivery Challan.');
+            err.statusCode = 403;
+            throw err;
+        }
     }
 
     if (!['Active', 'Pending'].includes(referenceDc.status)) {
@@ -1563,38 +1615,42 @@ export const getChallans = async (params = {}) => {
         });
     }
 
-    if (vendor && vendor !== 'All') {
-        if (mongoose.Types.ObjectId.isValid(vendor)) {
-            const objId = new mongoose.Types.ObjectId(vendor);
+    const safeVendor = safeString(vendor, 'All');
+    if (safeVendor && safeVendor !== 'All') {
+        if (mongoose.Types.ObjectId.isValid(safeVendor)) {
+            const objId = new mongoose.Types.ObjectId(safeVendor);
             conditions.push({
                 $or: [
-                    { 'vendor._id': vendor },
+                    { 'vendor._id': safeVendor },
                     { 'vendor._id': objId },
-                    { 'vendor.name': vendor },
-                    { 'vendor.vendorCode': vendor }
+                    { 'vendor.name': safeVendor },
+                    { 'vendor.vendorCode': safeVendor }
                 ]
             });
         } else {
+            const escapedVendor = escapeRegex(safeVendor);
             conditions.push({
                 $or: [
-                    { 'vendor._id': vendor },
-                    { 'vendor.name': { $regex: vendor, $options: 'i' } },
-                    { 'vendor.vendorCode': { $regex: vendor, $options: 'i' } }
+                    { 'vendor._id': safeVendor },
+                    { 'vendor.name': { $regex: escapedVendor, $options: 'i' } },
+                    { 'vendor.vendorCode': { $regex: escapedVendor, $options: 'i' } }
                 ]
             });
         }
     }
 
-    if (status && status !== 'All') {
-        if (status === 'Returned' || status === 'Completed') {
+    const safeStatus = safeString(status, 'All');
+    if (safeStatus && safeStatus !== 'All') {
+        if (safeStatus === 'Returned' || safeStatus === 'Completed') {
             conditions.push({ status: { $in: ['Returned', 'Completed'] } });
         } else {
-            conditions.push({ status });
+            conditions.push({ status: safeStatus });
         }
     }
 
-    if (challanType && challanType !== 'All') {
-        if (['scrap', 'scrapdc', 'sdc'].includes(String(challanType).toLowerCase())) {
+    const safeChallanType = safeString(challanType, 'All');
+    if (safeChallanType && safeChallanType !== 'All') {
+        if (['scrap', 'scrapdc', 'sdc'].includes(safeChallanType.toLowerCase())) {
             conditions.push({
                 $or: [
                     { isScrapDC: true },
@@ -1602,13 +1658,13 @@ export const getChallans = async (params = {}) => {
                     { challanNumber: { $regex: '^SDC-', $options: 'i' } }
                 ]
             });
-        } else if (challanType === 'Delivery') {
+        } else if (safeChallanType === 'Delivery') {
             conditions.push({
                 challanType: 'Delivery',
                 isScrapDC: { $ne: true }
             });
         } else {
-            conditions.push({ challanType });
+            conditions.push({ challanType: safeChallanType });
         }
     }
 
@@ -1625,10 +1681,8 @@ export const getChallans = async (params = {}) => {
 
     const query = conditions.length > 0 ? { $and: conditions } : {};
 
-    const sort = {};
-    if (sortBy) {
-        sort[sortBy] = sortOrder === 'asc' ? 1 : -1;
-    }
+    const validSort = safeSortField(sortBy, ['createdAt', 'challanDate', 'challanNumber', 'status', 'challanType', 'toolCount'], 'createdAt');
+    const sort = { [validSort]: sortOrder === 'asc' ? 1 : -1 };
 
     const skip = (Number(page) - 1) * Number(limit);
     const [data, total] = await Promise.all([
@@ -1742,10 +1796,19 @@ export const updateDeliveryChallan = async (id, data, user = {}) => {
     if (data.deliveryDate) challan.deliveryDate = new Date(data.deliveryDate);
     if (data.remarks !== undefined) challan.remarks = data.remarks;
     if (data.notes !== undefined) challan.notes = data.notes;
-    if (data.vendor) {
+    if (data.vendor && typeof data.vendor === 'object') {
+        const safeVendorPatch = pickAllowedFields(data.vendor, [
+            'name',
+            'vendorCode',
+            'contactPerson',
+            'contactPhone',
+            'contactEmail',
+            'address',
+            'gstNumber'
+        ]);
         challan.vendor = {
-            ...challan.vendor,
-            ...data.vendor
+            ...(challan.vendor?.toObject ? challan.vendor.toObject() : challan.vendor),
+            ...safeVendorPatch
         };
     }
 

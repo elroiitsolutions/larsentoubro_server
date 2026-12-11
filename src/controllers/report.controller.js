@@ -70,7 +70,7 @@ export const getScrapReport = async (req, res, next) => {
  */
 export const getSubcontractorsReport = async (req, res, next) => {
     try {
-        const result = await reportService.getSubcontractorsReport(req.query);
+        const result = await reportService.getSubcontractorsReport(req.query, req.user);
         res.status(200).json({ success: true, ...result });
     } catch (error) {
         next(error);
@@ -82,7 +82,16 @@ export const getSubcontractorsReport = async (req, res, next) => {
  */
 export const exportReport = async (req, res, next) => {
     try {
-        const { type = 'tools', format = 'excel' } = req.query;
+        const rawType = typeof req.query.type === 'string' ? req.query.type.trim() : 'tools';
+        const allowedTypes = ['tools', 'challans', 'missing', 'inspections', 'scrap', 'subcontractors', 'logins'];
+        const type = allowedTypes.includes(rawType) ? rawType : 'tools';
+        if (type === 'logins' && (!req.user || req.user.role !== 'Admin')) {
+            return res.status(403).json({
+                success: false,
+                message: 'Access denied. Admin privileges required to export login audit logs.'
+            });
+        }
+        const format = req.query.format === 'csv' ? 'csv' : 'excel';
         const buffer = await reportService.generateReportExportBuffer(type, format, req.query, req.user);
 
         const filename = `${type}_report_${new Date().toISOString().split('T')[0]}.${format === 'csv' ? 'csv' : 'xlsx'}`;

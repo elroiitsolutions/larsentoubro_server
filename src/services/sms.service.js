@@ -86,7 +86,12 @@ export const sendGuestSmsOtp = async (rawPhone, otp) => {
         }
     }
 
-    // 2. Development / Fallback Console Logger
+    // 2. Development-only Console Logger (never print OTPs in production)
+    if (env.NODE_ENV === 'production') {
+        console.error(`[SmsService] Failed to deliver guest SMS OTP to ${e164} in production.`);
+        return { sent: false, devMode: false };
+    }
+
     console.log(`\n=============================================================`);
     console.log(`[L&T GUEST AUTH DEV MODE] SMS OTP GENERATED FOR: ${e164}`);
     console.log(`RECIPIENT PHONE: ${clean10} (${e164})`);

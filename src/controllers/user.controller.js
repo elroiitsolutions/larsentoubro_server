@@ -8,7 +8,10 @@ import { LoginLog } from '../models/loginLog.model.js';
 import { AuditLog } from '../models/auditLog.model.js';
 import { realtimeService } from '../services/socket.service.js';
 import { Vendor } from '../models/vendor.model.js';
+import { GuestUser } from '../models/guestUser.model.js';
 import { parseUserAgent } from '../utils/deviceInfo.js';
+import { AUTH_COOKIE_NAME, clearAuthCookie, parseCookies, resolveSafeUploadPath, setAuthCookie } from '../utils/security.util.js';
+import mongoose from 'mongoose';
 import otpService from '../services/otp.service.js';
 import multer from 'multer';
 import path from 'path';
@@ -50,7 +53,7 @@ export const userDocUpload = multer({
         }
 
         const allowedExt = /^\.(jpeg|jpg|png|gif|webp|pdf|doc|docx|xls|xlsx|csv|zip)$/i.test(ext);
-        const allowedMime = /^(image\/(jpeg|jpg|png|gif|webp)|application\/(pdf|msword|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet)|vnd\.ms-excel|zip|x-zip-compressed|octet-stream)|text\/csv)$/i.test(mime);
+        const allowedMime = /^(image\/(jpeg|jpg|png|gif|webp)|application\/(pdf|msword|vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet)|vnd\.ms-excel|zip|x-zip-compressed)|text\/csv)$/i.test(mime);
         if (allowedExt && allowedMime) {
             return cb(null, true);
         }
@@ -287,6 +290,14 @@ const deleteSubuser = async (req, res, next) => {
 
 const getCurrentUser = async (req, res, next) => {
     try {
+        const authHeader = req.headers.authorization;
+        if (authHeader && authHeader.startsWith('Bearer ')) {
+            const cookies = parseCookies(req.headers.cookie || '');
+            if (!cookies[AUTH_COOKIE_NAME]) {
+                setAuthCookie(res, authHeader.split(' ')[1]);
+            }
+        }
+
         if (req.user && req.user.role === 'Guest') {
             return res.status(200).json({
                 success: true,
@@ -365,6 +376,9 @@ const verifyOtp = async (req, res, next) => {
         const clientIp = req.ip || req.socket.remoteAddress || '';
         const userAgentHeader = req.headers['user-agent'] || '';
         const result = await otpService.verifyOtp(req.body.email, req.body.otp, { ip: clientIp, userAgent: userAgentHeader });
+        if (result?.token) {
+            setAuthCookie(res, result.token);
+        }
         return res.status(200).json(result);
     } catch (error) {
         const statusCode = error.status || 400;
@@ -387,6 +401,9 @@ const loginUser = async (req, res, next) => {
         // If OTP provided, verify OTP directly
         if (otp) {
             const result = await otpService.verifyOtp(normalizedEmail, otp, { ip: clientIp, userAgent: userAgentHeader });
+            if (result?.token) {
+                setAuthCookie(res, result.token);
+            }
             return res.status(200).json(result);
         }
 
@@ -443,8 +460,11 @@ const loginUser = async (req, res, next) => {
                     email: vendor.contactEmail,
                     role: 'Vendor',
                     name: vendor.name,
-                    isVendor: true
+                    isVendor: true,
+                    tokenVersion: vendor.tokenVersion ?? 0
                 });
+
+                setAuthCookie(res, token);
 
                 const vendorObj = {
                     _id: vendor._id,
@@ -510,6 +530,7 @@ const loginUser = async (req, res, next) => {
         // If Admin, log in directly
         if (user.role === 'Admin') {
             const token = generateUserToken(user);
+            setAuthCookie(res, token);
             const userObj = user.toObject();
             delete userObj.password;
 
@@ -630,6 +651,9 @@ const loginUser = async (req, res, next) => {
 const checkLoginRequestStatus = async (req, res, next) => {
     try {
         const { requestId } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(requestId)) {
+            return res.status(400).json({ success: false, message: 'Invalid login request ID' });
+        }
         const providedSecret = String(req.headers['x-poll-secret'] || req.query.secret || '').trim();
         const loginReq = await LoginRequest.findById(requestId).populate('user');
 
@@ -647,16 +671,34 @@ const checkLoginRequestStatus = async (req, res, next) => {
             return res.status(403).json({ success: false, message: 'Invalid or missing login request secret' });
         }
 
+        const tenMinutesMs = 10 * 60 * 1000;
+        const isExpiredWindow = loginReq.requestedAt && (Date.now() - new Date(loginReq.requestedAt).getTime() > tenMinutesMs);
+        if (loginReq.status === 'PENDING' && isExpiredWindow) {
+            await LoginRequest.updateOne({ _id: loginReq._id, status: 'PENDING' }, { $set: { status: 'EXPIRED' } });
+            return res.status(200).json({ success: true, status: 'EXPIRED', reason: 'Login request expired.' });
+        }
+
         if (loginReq.status === 'CONSUMED') {
             return res.status(410).json({ success: false, message: 'Login approval has already been consumed. Please log in again.' });
         }
 
         if (loginReq.status === 'APPROVED') {
-            loginReq.status = 'CONSUMED';
-            await loginReq.save();
+            const consumed = await LoginRequest.findOneAndUpdate(
+                { _id: loginReq._id, status: 'APPROVED' },
+                { $set: { status: 'CONSUMED' } },
+                { new: true }
+            ).populate('user');
 
-            const token = generateUserToken(loginReq.user);
-            const userObj = loginReq.user.toObject();
+            if (!consumed || !consumed.user) {
+                return res.status(410).json({ success: false, message: 'Login approval has already been consumed. Please log in again.' });
+            }
+            if (consumed.user.status === 'Inactive' || consumed.user.status === 'Suspended') {
+                return res.status(403).json({ success: false, message: 'Your account is currently inactive.' });
+            }
+
+            const token = generateUserToken(consumed.user);
+            setAuthCookie(res, token);
+            const userObj = consumed.user.toObject();
             delete userObj.password;
 
             return res.status(200).json({
@@ -718,6 +760,11 @@ const approveLoginRequest = async (req, res, next) => {
 
         if (!loginReq || loginReq.status !== 'PENDING') {
             return res.status(400).json({ success: false, message: 'Pending login request not found' });
+        }
+        if (loginReq.requestedAt && (Date.now() - new Date(loginReq.requestedAt).getTime() > 10 * 60 * 1000)) {
+            loginReq.status = 'EXPIRED';
+            await loginReq.save();
+            return res.status(400).json({ success: false, message: 'Login request has expired' });
         }
 
         // Authorization check: Admin OR parent user of this subuser
@@ -781,6 +828,11 @@ const rejectLoginRequest = async (req, res, next) => {
         if (!loginReq || loginReq.status !== 'PENDING') {
             return res.status(400).json({ success: false, message: 'Pending login request not found' });
         }
+        if (loginReq.requestedAt && (Date.now() - new Date(loginReq.requestedAt).getTime() > 10 * 60 * 1000)) {
+            loginReq.status = 'EXPIRED';
+            await loginReq.save();
+            return res.status(400).json({ success: false, message: 'Login request has expired' });
+        }
 
         // Authorization check: Admin OR parent user of this subuser
         const isParent = loginReq.parentUser && String(loginReq.parentUser) === String(req.user._id);
@@ -830,8 +882,12 @@ const rejectLoginRequest = async (req, res, next) => {
 // User Logout (tracks session duration and revokes active JWT via tokenVersion bump)
 const logoutUser = async (req, res, next) => {
     try {
-        if (req.user && req.user._id) {
-            if (req.user.role !== 'Guest' && req.user.role !== 'Vendor' && mongoose.Types.ObjectId.isValid(String(req.user._id))) {
+        if (req.user && req.user._id && mongoose.Types.ObjectId.isValid(String(req.user._id))) {
+            if (req.user.role === 'Vendor' || req.user.isVendor) {
+                await Vendor.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } }).catch(() => {});
+            } else if (req.user.role === 'Guest') {
+                await GuestUser.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } }).catch(() => {});
+            } else {
                 await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } }).catch(() => {});
             }
 
@@ -848,6 +904,7 @@ const logoutUser = async (req, res, next) => {
                 await latestLog.save();
             }
         }
+        clearAuthCookie(res);
         res.status(200).json({ success: true, message: 'Logged out successfully' });
     } catch (error) {
         next(error);
@@ -864,8 +921,18 @@ const getOnlineUsers = async (req, res, next) => {
     }
 };
 
+// Track active SSE connections per IP to prevent socket exhaustion
+const activeSseByIp = new Map();
+const MAX_SSE_PER_IP = 25;
+
 // Realtime Events SSE Handler (Requires authenticated session OR valid LoginRequest secret)
 const streamRealtimeEvents = async (req, res) => {
+    const clientIp = req.ip || req.socket?.remoteAddress || 'unknown';
+    const currentCount = activeSseByIp.get(clientIp) || 0;
+    if (currentCount >= MAX_SSE_PER_IP) {
+        return res.status(429).json({ success: false, message: 'Too many active realtime connections.' });
+    }
+
     let authorizedRequestId = null;
 
     if (!req.user) {
@@ -888,6 +955,13 @@ const streamRealtimeEvents = async (req, res) => {
         }
         authorizedRequestId = String(loginReq._id);
     }
+
+    activeSseByIp.set(clientIp, currentCount + 1);
+    res.on('close', () => {
+        const prev = activeSseByIp.get(clientIp) || 1;
+        if (prev <= 1) activeSseByIp.delete(clientIp);
+        else activeSseByIp.set(clientIp, prev - 1);
+    });
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache');
@@ -934,6 +1008,9 @@ const verifyGuestOtp = async (req, res, next) => {
         const clientIp = req.ip || req.socket.remoteAddress || '';
         const userAgentHeader = req.headers['user-agent'] || '';
         const result = await otpService.verifyGuestPhoneOtp(req.body.phone, req.body.otp, { ip: clientIp, userAgent: userAgentHeader });
+        if (result?.token) {
+            setAuthCookie(res, result.token);
+        }
         return res.status(200).json(result);
     } catch (error) {
         const statusCode = error.status || 400;
@@ -941,6 +1018,33 @@ const verifyGuestOtp = async (req, res, next) => {
             success: false,
             message: error.message
         });
+    }
+};
+
+// Pre-upload middleware: verify target user ownership BEFORE Multer persists files to disk
+const authorizeUserDocumentAccess = async (req, res, next) => {
+    try {
+        const targetId = req.params.id;
+        if (!mongoose.Types.ObjectId.isValid(targetId)) {
+            return res.status(400).json({ success: false, message: 'Invalid user ID' });
+        }
+        const target = await User.findById(targetId).select('_id parentUser role').lean();
+        if (!target) {
+            return res.status(404).json({ success: false, message: 'User not found' });
+        }
+        if (req.user.role !== 'Admin') {
+            const isSelf = String(target._id) === String(req.user._id);
+            const isParent = target.parentUser && String(target.parentUser) === String(req.user._id);
+            if (!isSelf && !isParent) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access denied. You can only manage documents for your own account or subusers.'
+                });
+            }
+        }
+        next();
+    } catch (error) {
+        next(error);
     }
 };
 
@@ -990,11 +1094,14 @@ const deleteDocument = async (req, res, next) => {
         }
 
         const targetDoc = (user.documents || []).find(d => String(d._id) === String(docId));
-        if (targetDoc && targetDoc.filePath && fs.existsSync(targetDoc.filePath)) {
-            try {
-                fs.unlinkSync(targetDoc.filePath);
-            } catch (fsErr) {
-                console.error("Error removing file from disk:", fsErr);
+        if (targetDoc && targetDoc.fileName) {
+            const { resolvedPath } = resolveSafeUploadPath([userUploadsDir], targetDoc.fileName);
+            if (resolvedPath && fs.existsSync(resolvedPath)) {
+                try {
+                    fs.unlinkSync(resolvedPath);
+                } catch (fsErr) {
+                    console.error("Error removing file from disk:", fsErr);
+                }
             }
         }
 
@@ -1008,19 +1115,30 @@ const deleteDocument = async (req, res, next) => {
     }
 };
 
-// [WEB] Download / Serve User Document File (sanitized against path traversal)
+// [WEB] Download / Serve User Document File (sanitized against path traversal + ownership check)
 const downloadDocumentFile = async (req, res, next) => {
     try {
-        const safeFilename = path.basename(String(req.params.filename || '').trim());
-        if (!safeFilename || safeFilename === '.' || safeFilename === '..') {
+        const { safeName: safeFilename, resolvedPath: resolvedFile } = resolveSafeUploadPath(
+            [userUploadsDir],
+            req.params.filename
+        );
+        if (!safeFilename || !resolvedFile) {
             return res.status(400).json({ success: false, message: 'Invalid filename' });
         }
 
-        const resolvedBase = path.resolve(userUploadsDir);
-        const resolvedFile = path.resolve(resolvedBase, safeFilename);
-
-        if (!resolvedFile.startsWith(resolvedBase + path.sep)) {
-            return res.status(400).json({ success: false, message: 'Invalid file path' });
+        // Enforce document ownership unless Admin
+        if (req.user.role !== 'Admin') {
+            const ownerDoc = await User.findOne({ 'documents.fileName': safeFilename })
+                .select('_id parentUser')
+                .lean();
+            if (!ownerDoc) {
+                return res.status(404).json({ success: false, message: 'File not found' });
+            }
+            const isSelf = String(ownerDoc._id) === String(req.user._id);
+            const isParent = ownerDoc.parentUser && String(ownerDoc.parentUser) === String(req.user._id);
+            if (!isSelf && !isParent) {
+                return res.status(403).json({ success: false, message: 'Access denied.' });
+            }
         }
 
         if (!fs.existsSync(resolvedFile)) {
@@ -1028,6 +1146,7 @@ const downloadDocumentFile = async (req, res, next) => {
         }
 
         res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader('Content-Security-Policy', "sandbox; default-src 'none'");
         const ext = path.extname(safeFilename).toLowerCase();
         const isSafeInline = ['.pdf', '.jpg', '.jpeg', '.png', '.gif', '.webp'].includes(ext);
         res.setHeader('Content-Disposition', `${isSafeInline ? 'inline' : 'attachment'}; filename="${safeFilename.replace(/"/g, '')}"`);
@@ -1049,6 +1168,7 @@ export const userController = {
     deleteUser,
     deleteSubuser,
     getCurrentUser,
+    authorizeUserDocumentAccess,
     uploadDocument,
     deleteDocument,
     downloadDocumentFile,

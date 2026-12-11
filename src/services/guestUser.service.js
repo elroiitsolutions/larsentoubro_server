@@ -2,6 +2,18 @@ import mongoose from 'mongoose';
 import { GuestUser } from '../models/guestUser.model.js';
 import { AuditLog } from '../models/auditLog.model.js';
 import { normalizeIndianPhoneNumber } from './sms.service.js';
+import { escapeRegex, safeString, stripDangerousKeys } from '../utils/security.util.js';
+
+const assertGuestCreatorOrAdmin = (guestUser, actor) => {
+    if (!actor || actor.role === 'Admin') return;
+    const creatorId = guestUser.createdBy?._id?.toString() || guestUser.createdBy?.id?.toString() || '';
+    const actorId = actor._id?.toString() || actor.id?.toString() || '';
+    if (!creatorId || !actorId || creatorId !== actorId) {
+        const error = new Error('Access denied. You can only manage guest users created under your account.');
+        error.status = 403;
+        throw error;
+    }
+};
 
 // Duration mappings for extension
 const DURATION_DAYS_MAP = {
@@ -175,8 +187,9 @@ export const getGuestUsers = async (query = {}, actor) => {
 
     // 2. Build filter
     const filter = {};
-    if (query.search) {
-        const regex = new RegExp(query.search.trim(), 'i');
+    const safeSearch = escapeRegex(safeString(query.search, ''));
+    if (safeSearch) {
+        const regex = new RegExp(safeSearch, 'i');
         filter.$or = [
             { name: { $regex: regex } },
             { phone: { $regex: regex } },
@@ -185,19 +198,20 @@ export const getGuestUsers = async (query = {}, actor) => {
         ];
     }
 
-    if (query.status && query.status !== 'All') {
-        if (query.status === 'Expiring Soon') {
+    const safeStatus = safeString(query.status, 'All');
+    if (safeStatus && safeStatus !== 'All') {
+        if (safeStatus === 'Expiring Soon') {
             // Expiring in next 48 hours
             const in48Hours = new Date(now.getTime() + 48 * 60 * 60 * 1000);
             filter.status = 'Active';
             filter.expiresAt = { $gt: now, $lte: in48Hours };
         } else {
-            filter.status = query.status;
+            filter.status = safeStatus;
         }
     }
 
-    // Role-based scoping: Admins see all; subuser creators see accounts created by them (or all if permitted)
-    if (actor && actor.role !== 'Admin' && query.scopedOnly === 'true') {
+    // Role-based scoping: Admins see all; non-admin creators see only guest accounts created by them
+    if (actor && actor.role !== 'Admin') {
         filter['createdBy._id'] = actor._id || actor.id;
     }
 
@@ -224,9 +238,9 @@ export const getGuestUsers = async (query = {}, actor) => {
             : (u.customFields || {});
 
         return {
+            ...customObj,
             ...u,
             customFields: customObj,
-            ...customObj,
             computedStatus,
             daysRemaining: Math.max(0, diffDays),
             hoursRemaining: Math.max(0, diffHours),
@@ -239,20 +253,21 @@ export const getGuestUsers = async (query = {}, actor) => {
 /**
  * Get guest user by ID.
  */
-export const getGuestUserById = async (id) => {
+export const getGuestUserById = async (id, actor = null) => {
     const user = await GuestUser.findById(id).lean();
     if (!user) {
         const error = new Error('Guest user not found.');
         error.status = 404;
         throw error;
     }
+    assertGuestCreatorOrAdmin(user, actor);
     const customObj = user.customFields instanceof Map
         ? Object.fromEntries(user.customFields)
         : (user.customFields || {});
     return {
+        ...customObj,
         ...user,
-        customFields: customObj,
-        ...customObj
+        customFields: customObj
     };
 };
 
@@ -260,19 +275,24 @@ export const getGuestUserById = async (id) => {
  * Updates guest user details.
  */
 export const updateGuestUser = async (id, data, actor) => {
+    const cleanData = stripDangerousKeys(data, ['_id', 'id', 'tokenVersion', 'createdBy', 'extensionHistory']);
     const guestUser = await GuestUser.findById(id);
     if (!guestUser) {
         const error = new Error('Guest user not found.');
         error.status = 404;
         throw error;
     }
+    assertGuestCreatorOrAdmin(guestUser, actor);
 
-    if (data.name) guestUser.name = data.name.trim();
-    if (data.organization !== undefined) guestUser.organization = data.organization.trim();
-    if (data.purpose !== undefined) guestUser.purpose = data.purpose.trim();
-    if (data.email !== undefined) guestUser.email = data.email.trim().toLowerCase();
-    if (data.status && ['Active', 'Expired', 'Disabled'].includes(data.status)) {
-        guestUser.status = data.status;
+    if (cleanData.name) guestUser.name = String(cleanData.name).trim();
+    if (cleanData.organization !== undefined) guestUser.organization = String(cleanData.organization).trim();
+    if (cleanData.purpose !== undefined) guestUser.purpose = String(cleanData.purpose).trim();
+    if (cleanData.email !== undefined) guestUser.email = String(cleanData.email).trim().toLowerCase();
+    if (cleanData.status && ['Active', 'Expired', 'Disabled'].includes(cleanData.status)) {
+        guestUser.status = cleanData.status;
+        if (cleanData.status === 'Disabled' || cleanData.status === 'Expired') {
+            guestUser.tokenVersion = (guestUser.tokenVersion ?? 0) + 1;
+        }
     }
 
     if (data.expiresAt) {
@@ -318,10 +338,10 @@ export const updateGuestUser = async (id, data, actor) => {
         ? Object.fromEntries(guestUser.customFields)
         : { ...(guestUser.customFields || {}) };
 
-    if (data.customFields && typeof data.customFields === 'object') {
-        Object.assign(mergedCustomFields, data.customFields);
+    if (cleanData.customFields && typeof cleanData.customFields === 'object') {
+        Object.assign(mergedCustomFields, stripDangerousKeys(cleanData.customFields));
     }
-    for (const [k, v] of Object.entries(data)) {
+    for (const [k, v] of Object.entries(cleanData)) {
         if (!standardKeys.has(k) && v !== undefined) {
             mergedCustomFields[k] = v;
         }
@@ -351,6 +371,7 @@ export const extendGuestUserAccess = async (id, durationKey, actor, customDate) 
         error.status = 404;
         throw error;
     }
+    assertGuestCreatorOrAdmin(guestUser, actor);
 
     const previousExpiresAt = new Date(guestUser.expiresAt);
     const now = new Date();
@@ -430,6 +451,7 @@ export const rejectGuestUserExtension = async (id, reason = '', actor, immediate
         error.status = 404;
         throw error;
     }
+    assertGuestCreatorOrAdmin(guestUser, actor);
 
     const now = new Date();
     const isPastExpiry = new Date(guestUser.expiresAt) <= now;
@@ -506,15 +528,7 @@ export const deleteGuestUser = async (id, actor) => {
     }
 
     // Role check: non-admin can only delete guest users they created
-    if (actor && actor.role !== 'Admin') {
-        const creatorId = guestUser.createdBy?._id?.toString() || guestUser.createdBy?.id?.toString();
-        const actorId = actor._id?.toString() || actor.id?.toString();
-        if (creatorId && creatorId !== actorId) {
-            const error = new Error('You do not have permission to delete this guest user.');
-            error.status = 403;
-            throw error;
-        }
-    }
+    assertGuestCreatorOrAdmin(guestUser, actor);
 
     await GuestUser.findByIdAndDelete(id);
     return { success: true, message: 'Guest user deleted successfully.' };

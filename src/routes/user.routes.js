@@ -59,13 +59,13 @@ router.post('/logout', authenticate, userController.logoutUser);
  * [WEB] GET /api/users/events - Realtime Server-Sent Events (SSE) notification stream
  * Exclusively consumed by Web client for live active sessions & notifications.
  */
-router.get('/events', userController.streamRealtimeEvents);
+router.get('/events', authLimiter, userController.streamRealtimeEvents);
 
 /**
  * [SHARED] GET /api/users/login-request/:requestId - Poll approval status of pending login request
  * Used by Web and Mobile multi-device approval screen.
  */
-router.get('/login-request/:requestId', userController.checkLoginRequestStatus);
+router.get('/login-request/:requestId', authLimiter, userController.checkLoginRequestStatus);
 
 // ==========================================
 // [SHARED] & [WEB] Login Approvals & Active Sessions
@@ -130,7 +130,7 @@ router.delete('/subusers/:id', authenticate, requireCreateUserPermission, userCo
  * [WEB] POST /api/users/:id/documents - Upload document attachments to subuser/user
  * Exclusively used by Web subuser manager UI.
  */
-router.post('/:id/documents', authenticate, userDocUpload.single('file'), userController.uploadDocument);
+router.post('/:id/documents', authenticate, userController.authorizeUserDocumentAccess, userDocUpload.single('file'), userController.uploadDocument);
 
 /**
  * [WEB] DELETE /api/users/:id/documents/:docId - Remove document attachment from subuser/user

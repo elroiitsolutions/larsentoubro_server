@@ -3,6 +3,7 @@ import { Tool } from '../models/tool.model.js';
 import { Project } from '../models/project.model.js';
 import { FormDefinition } from '../models/formDefinition.model.js';
 import { User } from '../models/user.model.js';
+import { safeObjectId, stripDangerousKeys } from '../utils/security.util.js';
 
 /**
  * [SHARED] Store Service
@@ -44,7 +45,7 @@ const validateStoreDynamicFields = async (data) => {
 };
 
 const createStore = async (storeData) => {
-    const data = { ...storeData };
+    const data = stripDangerousKeys(storeData);
     if (data.storeName && !data.name) data.name = data.storeName;
     if (data.name && !data.storeName) data.storeName = data.name;
     if (data.managerName && !data.manager) data.manager = data.managerName;
@@ -72,8 +73,9 @@ const getStores = async (projectId, assignedStoreIds = null, assignedToolIds = n
         isDeleted: { $ne: true },
         status: { $ne: 'Deleted' }
     };
-    if (projectId) {
-        query.project = projectId;
+    const safeProjId = safeObjectId(projectId);
+    if (safeProjId) {
+        query.project = safeProjId;
     }
     if (assignedStoreIds && Array.isArray(assignedStoreIds)) {
         query._id = { $in: assignedStoreIds };
@@ -151,12 +153,12 @@ const getStoreById = async (id, assignedToolIds = null) => {
 };
 
 const updateStore = async (id, updateData) => {
-    const data = { ...updateData };
+    const data = stripDangerousKeys(updateData);
     if (data.storeName && !data.name) data.name = data.storeName;
     if (data.name && !data.storeName) data.storeName = data.name;
     if (data.managerName && !data.manager) data.manager = data.managerName;
     if (data.manager && !data.managerName) data.managerName = data.manager;
-    return await Store.findByIdAndUpdate(id, data, { new: true, runValidators: true });
+    return await Store.findByIdAndUpdate(id, { $set: data }, { new: true, runValidators: true });
 };
 
 const deleteStore = async (id) => {

@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 import { toolService } from '../services/tool.service.js';
 import { getVendorAssignedScope } from '../utils/vendorScope.js';
+import { extractIdStrings } from '../utils/security.util.js';
 import { Tool } from '../models/tool.model.js';
 import { startDeleteJob, addDeleteJobListener, removeDeleteJobListener, getDeleteJob } from '../services/deleteWorker.service.js';
 
@@ -162,12 +163,8 @@ export const getToolsByStoreId = async (req, res, next) => {
         } else if (!verifyStoreAccess(req, storeId)) {
             return res.status(403).json({ success: false, message: 'Access denied. You are not assigned to this store.' });
         } else if (storeId === 'all' && req.user && req.user.role !== 'Admin') {
-            const assignedStoreIds = (req.user.stores || []).map(s => {
-                if (!s) return '';
-                if (typeof s === 'object' && s._id) return s._id.toString();
-                return s.toString();
-            }).filter(Boolean);
-            queryParams.userStores = assignedStoreIds;
+            queryParams.userStores = extractIdStrings(req.user.stores || []);
+            queryParams.userProjects = extractIdStrings(req.user.projects || []);
         }
 
         const result = await toolService.getToolsByStoreId(storeId, queryParams);
@@ -212,12 +209,8 @@ export const exportToolsByStoreId = async (req, res, next) => {
         } else if (!verifyStoreAccess(req, storeId)) {
             return res.status(403).json({ success: false, message: 'Access denied. You are not assigned to this store.' });
         } else if (storeId === 'all' && req.user && req.user.role !== 'Admin') {
-            const assignedStoreIds = (req.user.stores || []).map(s => {
-                if (!s) return '';
-                if (typeof s === 'object' && s._id) return s._id.toString();
-                return s.toString();
-            }).filter(Boolean);
-            queryParams.userStores = assignedStoreIds;
+            queryParams.userStores = extractIdStrings(req.user.stores || []);
+            queryParams.userProjects = extractIdStrings(req.user.projects || []);
         }
 
         const { exportType = 'excel' } = req.query;
@@ -242,10 +235,13 @@ export const exportToolsByStoreId = async (req, res, next) => {
  */
 export const createToolInStore = async (req, res, next) => {
     try {
-        if (req.user && req.user.role === 'Vendor') {
-            return res.status(403).json({ success: false, message: 'Access denied. Vendors cannot create tools.' });
+        if (req.user && (req.user.role === 'Vendor' || (req.user.role !== 'Admin' && req.user.hasInspectionAccess))) {
+            return res.status(403).json({ success: false, message: 'Access denied. You do not have permission to create tools.' });
         }
         const { storeId } = req.params;
+        if (req.user && req.user.role !== 'Admin' && (!storeId || storeId === 'all')) {
+            return res.status(403).json({ success: false, message: 'Access denied. A specific assigned store is required.' });
+        }
         if (!verifyStoreAccess(req, storeId)) {
             return res.status(403).json({ success: false, message: 'Access denied. You are not assigned to this store.' });
         }
@@ -417,7 +413,7 @@ export const getDeletedTools = async (req, res, next) => {
         if (req.user && req.user.role === 'Vendor') {
             return res.status(403).json({ success: false, message: 'Access denied.' });
         }
-        const result = await toolService.getDeletedTools(req.query);
+        const result = await toolService.getDeletedTools(req.query, req.user);
         res.status(200).json({ success: true, ...result });
     } catch (error) {
         next(error);
@@ -432,7 +428,7 @@ export const getScrappedTools = async (req, res, next) => {
         if (req.user && req.user.role === 'Vendor') {
             return res.status(403).json({ success: false, message: 'Access denied.' });
         }
-        const result = await toolService.getScrappedTools(req.query);
+        const result = await toolService.getScrappedTools(req.query, req.user);
         res.status(200).json({ success: true, ...result });
     } catch (error) {
         next(error);
@@ -588,9 +584,6 @@ export const bulkPermanentDeleteTools = async (req, res, next) => {
 export const getToolById = async (req, res, next) => {
     try {
         const toolId = decodeURIComponent(req.params.toolId);
-        if (toolId === 'trash') {
-            return getDeletedTools(req, res, next);
-        }
 
         const storeId = req.query.storeId || req.params.storeId;
         const projectId = req.query.projectId;
@@ -606,13 +599,29 @@ export const getToolById = async (req, res, next) => {
             const targetIdStr = result._id.toString();
             const targetToolIdCode = result.toolId || '';
 
-            const isAssigned = scope.assignedToolIds.includes(targetIdStr) || 
+            const isAssigned = scope.assignedToolIds.includes(targetIdStr) ||
                                scope.assignedToolIds.includes(targetToolIdCode);
 
             if (!isAssigned) {
                 return res.status(403).json({
                     success: false,
                     message: 'Access denied. This tool is not assigned to your vendor account via Delivery Challan.'
+                });
+            }
+        } else if (req.user && req.user.role !== 'Admin') {
+            const userStoreIds = extractIdStrings(req.user.stores || []);
+            const userProjIds = extractIdStrings(req.user.projects || []);
+            const toolStoreIds = [
+                result.currentSite?._id || result.currentSite,
+                result.store?._id || result.store
+            ].filter(Boolean).map(String);
+            const toolProjId = String(result.project?._id || result.project || '');
+            const matchesStore = userStoreIds.length > 0 && toolStoreIds.some((id) => userStoreIds.includes(id));
+            const matchesProj = userProjIds.length > 0 && toolProjId && userProjIds.includes(toolProjId);
+            if (!matchesStore && !matchesProj) {
+                return res.status(403).json({
+                    success: false,
+                    message: 'Access denied. This tool is outside your assigned stores or projects.'
                 });
             }
         }

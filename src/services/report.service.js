@@ -8,6 +8,27 @@ import { Project } from '../models/project.model.js';
 import { Store } from '../models/store.model.js';
 import { Vendor } from '../models/vendor.model.js';
 import ExcelJS from 'exceljs';
+import {
+    escapeRegex,
+    extractIdStrings,
+    safeSortField,
+    safeString,
+    sanitizeSpreadsheetCell
+} from '../utils/security.util.js';
+
+const sanitizeWorkbookCells = (workbook) => {
+    workbook.eachSheet((sheet) => {
+        sheet.eachRow((row, rowNumber) => {
+            if (rowNumber > 1) {
+                row.eachCell((cell) => {
+                    if (typeof cell.value === 'string') {
+                        cell.value = sanitizeSpreadsheetCell(cell.value);
+                    }
+                });
+            }
+        });
+    });
+};
 
 /**
  * [SHARED] Statutory Registers & Report Service
@@ -62,14 +83,20 @@ const applyStatusFilter = (query, status) => {
  * Helper to scope queries for non-admin users
  */
 const applyUserScope = (query, user, projectField = 'project', storeField = 'currentSite') => {
-    if (!user || user.role === 'Admin') return;
+    if (!user) {
+        query._id = { $in: [] };
+        return;
+    }
+    if (user.role === 'Admin') return;
 
-    const allowedProjectIds = (user.projects || [])
-        .map(p => typeof p === 'object' && p?._id ? p._id.toString() : p?.toString())
-        .filter(Boolean);
-    const allowedStoreIds = (user.stores || [])
-        .map(s => typeof s === 'object' && s?._id ? s._id.toString() : s?.toString())
-        .filter(Boolean);
+    const allowedProjectIds = extractIdStrings(user.projects || []);
+    const allowedStoreIds = extractIdStrings(user.stores || []);
+
+    // Fail closed when a non-admin user has no assigned projects or stores
+    if (allowedProjectIds.length === 0 && allowedStoreIds.length === 0) {
+        query._id = { $in: [] };
+        return;
+    }
 
     if (allowedProjectIds.length > 0) {
         const projObjectIds = allowedProjectIds.map(id => new mongoose.Types.ObjectId(id));
@@ -125,24 +152,28 @@ export const getToolsReport = async (params = {}, user = null) => {
     if (store && store !== 'All' && mongoose.Types.ObjectId.isValid(store)) {
         query.currentSite = new mongoose.Types.ObjectId(store);
     }
-    if (vendor && vendor !== 'All') {
+    const safeVendor = safeString(vendor, 'All');
+    if (safeVendor && safeVendor !== 'All') {
         query.$or = [
-            { supplierCode: vendor },
-            { purchaserName: vendor },
-            { subcontractorName: vendor }
+            { supplierCode: safeVendor },
+            { purchaserName: safeVendor },
+            { subcontractorName: safeVendor }
         ];
     }
-    applyStatusFilter(query, status);
-    if (toolType && toolType !== 'All') query.toolType = toolType;
-    if (inspectionStatus && inspectionStatus !== 'All') query.inspectionStatus = inspectionStatus;
+    applyStatusFilter(query, safeString(status, 'All'));
+    const safeToolType = safeString(toolType, 'All');
+    const safeInspectionStatus = safeString(inspectionStatus, 'All');
+    if (safeToolType && safeToolType !== 'All') query.toolType = safeToolType;
+    if (safeInspectionStatus && safeInspectionStatus !== 'All') query.inspectionStatus = safeInspectionStatus;
     if (isPrinted === 'true' || isPrinted === true) query.isPrinted = true;
     if (isPrinted === 'false' || isPrinted === false) query.isPrinted = false;
 
     applyDateRange(query, 'createdAt', startDate, endDate);
     applyUserScope(query, user, 'project', 'currentSite');
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeSearch = escapeRegex(safeString(search, ''));
+    if (safeSearch) {
+        const regex = new RegExp(safeSearch, 'i');
         const searchConditions = [
             { toolId: regex },
             { description: regex },
@@ -160,9 +191,10 @@ export const getToolsReport = async (params = {}, user = null) => {
         }
     }
 
+    const validSort = safeSortField(sortBy, ['createdAt', 'toolId', 'serialNumber', 'description', 'status', 'nextInspectionDueDate', 'toolType'], 'createdAt');
     const sortDir = sortOrder === 'asc' ? 1 : -1;
-    let sortObj = { [sortBy]: sortDir };
-    if (sortBy === 'toolId' || sortBy === 'serialNumber') {
+    let sortObj = { [validSort]: sortDir };
+    if (validSort === 'toolId' || validSort === 'serialNumber') {
         sortObj = { serialNumber: sortDir, toolId: sortDir };
     }
 
@@ -281,8 +313,9 @@ export const getChallansReport = async (params = {}, user = null) => {
 
     const conditions = [];
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeSearch = escapeRegex(safeString(search, ''));
+    if (safeSearch) {
+        const regex = new RegExp(safeSearch, 'i');
         conditions.push({
             $or: [
                 { challanNumber: regex },
@@ -300,29 +333,31 @@ export const getChallansReport = async (params = {}, user = null) => {
         });
     }
 
-    if (challanType && challanType !== 'All') {
-        if (['scrap', 'scrapdc', 'sdc'].includes(String(challanType).toLowerCase())) {
+    const safeChallanType = safeString(challanType, 'All');
+    if (safeChallanType && safeChallanType !== 'All') {
+        if (['scrap', 'scrapdc', 'sdc'].includes(safeChallanType.toLowerCase())) {
             conditions.push({
                 $or: [
                     { isScrapDC: true },
                     { challanType: 'Scrap' }
                 ]
             });
-        } else if (challanType === 'Delivery') {
+        } else if (safeChallanType === 'Delivery') {
             conditions.push({
                 challanType: 'Delivery',
                 isScrapDC: { $ne: true }
             });
         } else {
-            conditions.push({ challanType });
+            conditions.push({ challanType: safeChallanType });
         }
     }
 
-    if (status && status !== 'All') {
-        if (status === 'Returned' || status === 'Completed') {
+    const safeStatus = safeString(status, 'All');
+    if (safeStatus && safeStatus !== 'All') {
+        if (safeStatus === 'Returned' || safeStatus === 'Completed') {
             conditions.push({ status: { $in: ['Returned', 'Completed'] } });
         } else {
-            conditions.push({ status });
+            conditions.push({ status: safeStatus });
         }
     }
 
@@ -341,18 +376,19 @@ export const getChallansReport = async (params = {}, user = null) => {
         });
     }
 
-    if (vendor && vendor !== 'All') {
-        if (mongoose.Types.ObjectId.isValid(vendor)) {
-            const vObjId = new mongoose.Types.ObjectId(vendor);
+    const safeVendor = safeString(vendor, 'All');
+    if (safeVendor && safeVendor !== 'All') {
+        if (mongoose.Types.ObjectId.isValid(safeVendor)) {
+            const vObjId = new mongoose.Types.ObjectId(safeVendor);
             conditions.push({
                 $or: [
                     { 'vendor._id': vObjId },
-                    { 'vendor.name': vendor },
-                    { subcontractorName: vendor }
+                    { 'vendor.name': safeVendor },
+                    { subcontractorName: safeVendor }
                 ]
             });
         } else {
-            const vRegex = new RegExp(vendor, 'i');
+            const vRegex = new RegExp(escapeRegex(safeVendor), 'i');
             conditions.push({
                 $or: [
                     { 'vendor.name': vRegex },
@@ -387,10 +423,12 @@ export const getChallansReport = async (params = {}, user = null) => {
         conditions.push({ challanDate: dateCond });
     }
 
-    // User Scoping for non-admins
-    if (user && user.role !== 'Admin') {
-        const allowedProjIds = (user.projects || []).map(p => p?._id || p).filter(Boolean);
-        const allowedStoreIds = (user.stores || []).map(s => s?._id || s).filter(Boolean);
+    // User Scoping for non-admins (fail-closed if no stores or projects assigned)
+    if (!user) {
+        conditions.push({ _id: { $in: [] } });
+    } else if (user.role !== 'Admin') {
+        const allowedProjIds = extractIdStrings(user.projects || []);
+        const allowedStoreIds = extractIdStrings(user.stores || []);
         const userScopeConditions = [];
 
         if (allowedProjIds.length > 0) {
@@ -402,19 +440,23 @@ export const getChallansReport = async (params = {}, user = null) => {
             userScopeConditions.push({
                 $or: [
                     { 'sourceStore._id': { $in: storeObjs } },
-                    { 'destinationStore._id': { $in: storeObjs } }
+                    { 'destinationStore._id': { $in: storeObjs } },
+                    { store: { $in: storeObjs } }
                 ]
             });
         }
         if (userScopeConditions.length > 0) {
             conditions.push({ $or: userScopeConditions });
+        } else {
+            conditions.push({ _id: { $in: [] } });
         }
     }
 
     const query = conditions.length > 0 ? { $and: conditions } : {};
 
+    const validSort = safeSortField(sortBy, ['challanDate', 'challanNumber', 'status', 'challanType', 'createdAt', 'toolCount'], 'challanDate');
     const sortDir = sortOrder === 'asc' ? 1 : -1;
-    const sortObj = { [sortBy]: sortDir };
+    const sortObj = { [validSort]: sortDir };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 50);
@@ -530,23 +572,26 @@ export const getMissingToolsReport = async (params = {}, user = null) => {
         query.store = new mongoose.Types.ObjectId(store);
     }
 
-    if (vendor && vendor !== 'All') {
-        if (mongoose.Types.ObjectId.isValid(vendor)) {
-            query.vendor = new mongoose.Types.ObjectId(vendor);
+    const safeVendor = safeString(vendor, 'All');
+    if (safeVendor && safeVendor !== 'All') {
+        if (mongoose.Types.ObjectId.isValid(safeVendor)) {
+            query.vendor = new mongoose.Types.ObjectId(safeVendor);
         } else {
-            query.vendorName = { $regex: vendor, $options: 'i' };
+            query.vendorName = { $regex: escapeRegex(safeVendor), $options: 'i' };
         }
     }
 
-    if (status && status !== 'All') {
-        query.status = status;
+    const safeStatus = safeString(status, 'All');
+    if (safeStatus && safeStatus !== 'All') {
+        query.status = safeStatus;
     }
 
     applyDateRange(query, 'missingDate', startDate, endDate);
     applyUserScope(query, user, 'project', 'store');
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeSearch = escapeRegex(safeString(search, ''));
+    if (safeSearch) {
+        const regex = new RegExp(safeSearch, 'i');
         query.$or = [
             { toolIdStr: regex },
             { description: regex },
@@ -559,8 +604,9 @@ export const getMissingToolsReport = async (params = {}, user = null) => {
         ];
     }
 
+    const validSort = safeSortField(sortBy, ['missingDate', 'toolIdStr', 'status', 'createdAt', 'vendorName'], 'missingDate');
     const sortDir = sortOrder === 'asc' ? 1 : -1;
-    const sortObj = { [sortBy]: sortDir };
+    const sortObj = { [validSort]: sortDir };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 50);
@@ -646,8 +692,9 @@ export const getInspectionsReport = async (params = {}, user = null) => {
         query.lifeExtensionYears = { $gt: 0 };
     }
 
-    if (inspectionResult && inspectionResult !== 'All') {
-        query.inspectionResult = inspectionResult;
+    const safeInspectionResult = safeString(inspectionResult, 'All');
+    if (safeInspectionResult && safeInspectionResult !== 'All') {
+        query.inspectionResult = safeInspectionResult;
     }
 
     if (lifeExtension === '1' || lifeExtension === '2') {
@@ -659,8 +706,9 @@ export const getInspectionsReport = async (params = {}, user = null) => {
     applyDateRange(query, 'lastInspectionDate', startDate, endDate);
     applyUserScope(query, user, 'project', 'currentSite');
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeSearch = escapeRegex(safeString(search, ''));
+    if (safeSearch) {
+        const regex = new RegExp(safeSearch, 'i');
         const searchConditions = [
             { toolId: regex },
             { description: regex },
@@ -677,8 +725,9 @@ export const getInspectionsReport = async (params = {}, user = null) => {
         }
     }
 
+    const validSort = safeSortField(sortBy, ['nextInspectionDueDate', 'lastInspectionDate', 'toolId', 'createdAt', 'inspectionResult'], 'nextInspectionDueDate');
     const sortDir = sortOrder === 'asc' ? 1 : -1;
-    const sortObj = { [sortBy]: sortDir };
+    const sortObj = { [validSort]: sortDir };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 50);
@@ -694,7 +743,7 @@ export const getInspectionsReport = async (params = {}, user = null) => {
             .lean(),
         Tool.countDocuments(query),
         Tool.aggregate([
-            { $match: { isDeleted: { $ne: true }, isScrapped: { $ne: true } } },
+            { $match: query },
             {
                 $group: {
                     _id: null,
@@ -821,8 +870,9 @@ export const getScrapReport = async (params = {}, user = null) => {
     applyDateRange(query, 'scrappedAt', startDate, endDate);
     applyUserScope(query, user, 'project', 'currentSite');
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeSearch = escapeRegex(safeString(search, ''));
+    if (safeSearch) {
+        const regex = new RegExp(safeSearch, 'i');
         query.$or = [
             { toolId: regex },
             { description: regex },
@@ -833,8 +883,9 @@ export const getScrapReport = async (params = {}, user = null) => {
         ];
     }
 
+    const validSort = safeSortField(sortBy, ['scrappedAt', 'toolId', 'createdAt', 'disposalChallanNumber'], 'scrappedAt');
     const sortDir = sortOrder === 'asc' ? 1 : -1;
-    const sortObj = { [sortBy]: sortDir };
+    const sortObj = { [validSort]: sortDir };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.max(1, parseInt(limit, 10) || 50);
@@ -886,7 +937,7 @@ export const getScrapReport = async (params = {}, user = null) => {
 // ==========================================
 // 6. SUBCONTRACTOR / VENDOR CUSTODY LEDGER REPORT
 // ==========================================
-export const getSubcontractorsReport = async (params = {}) => {
+export const getSubcontractorsReport = async (params = {}, user = null) => {
     const {
         search = '',
         complianceFilter = 'All',
@@ -896,14 +947,64 @@ export const getSubcontractorsReport = async (params = {}) => {
         limit = 50
     } = params;
 
+    const challanScopeMatch = {};
+    const toolScopeMatch = {
+        isDeleted: { $ne: true },
+        subcontractorName: { $exists: true, $ne: '' }
+    };
+    const profileFilter = {
+        profileType: { $in: ['Subcontractor', 'Supplier'] },
+        status: 'Active'
+    };
+
+    if (!user) {
+        return {
+            data: [],
+            total: 0,
+            page: 1,
+            limit: 50,
+            totalPages: 1,
+            summary: { totalSubcontractors: 0, totalToolsInField: 0, totalMissingTools: 0, averageComplianceRate: 100 }
+        };
+    }
+
+    if (user.role !== 'Admin') {
+        const allowedProjIds = extractIdStrings(user.projects || []).map(id => new mongoose.Types.ObjectId(id));
+        const allowedStoreIds = extractIdStrings(user.stores || []).map(id => new mongoose.Types.ObjectId(id));
+        if (allowedProjIds.length === 0 && allowedStoreIds.length === 0) {
+            return {
+                data: [],
+                total: 0,
+                page: 1,
+                limit: 50,
+                totalPages: 1,
+                summary: { totalSubcontractors: 0, totalToolsInField: 0, totalMissingTools: 0, averageComplianceRate: 100 }
+            };
+        }
+        const challanOr = [];
+        if (allowedProjIds.length > 0) challanOr.push({ 'project._id': { $in: allowedProjIds } });
+        if (allowedStoreIds.length > 0) {
+            challanOr.push({ 'sourceStore._id': { $in: allowedStoreIds } });
+            challanOr.push({ 'destinationStore._id': { $in: allowedStoreIds } });
+            challanOr.push({ store: { $in: allowedStoreIds } });
+        }
+        challanScopeMatch.$or = challanOr;
+
+        if (allowedProjIds.length > 0) toolScopeMatch.project = { $in: allowedProjIds };
+        if (allowedStoreIds.length > 0) toolScopeMatch.currentSite = { $in: allowedStoreIds };
+
+        const profileOr = [];
+        if (allowedProjIds.length > 0) profileOr.push({ projects: { $in: allowedProjIds } });
+        if (allowedStoreIds.length > 0) profileOr.push({ stores: { $in: allowedStoreIds } });
+        profileFilter.$or = profileOr;
+    }
+
     // Fetch active Profiles of type Subcontractor or Supplier, and distinct vendors from Challans
     const [subcontractorProfiles, challanStatsAgg, activeToolsAgg] = await Promise.all([
-        Profile.find({
-            profileType: { $in: ['Subcontractor', 'Supplier'] },
-            status: 'Active'
-        }).lean(),
+        Profile.find(profileFilter).lean(),
 
         Challan.aggregate([
+            ...(Object.keys(challanScopeMatch).length > 0 ? [{ $match: challanScopeMatch }] : []),
             {
                 $group: {
                     _id: {
@@ -929,12 +1030,7 @@ export const getSubcontractorsReport = async (params = {}) => {
         ]),
 
         Tool.aggregate([
-            {
-                $match: {
-                    isDeleted: { $ne: true },
-                    subcontractorName: { $exists: true, $ne: '' }
-                }
-            },
+            { $match: toolScopeMatch },
             {
                 $group: {
                     _id: '$subcontractorName',
@@ -1037,10 +1133,11 @@ export const getSubcontractorsReport = async (params = {}) => {
     }
 
     // Sorting
+    const validSubSort = safeSortField(sortBy, ['holdingCount', 'name', 'dcCount', 'rcCount', 'totalDispatched', 'totalReturned', 'totalMissing', 'returnComplianceRate'], 'holdingCount');
     const sortDir = sortOrder === 'asc' ? 1 : -1;
     records.sort((a, b) => {
-        const valA = a[sortBy] ?? 0;
-        const valB = b[sortBy] ?? 0;
+        const valA = a[validSubSort] ?? 0;
+        const valB = b[validSubSort] ?? 0;
         if (typeof valA === 'string') {
             return sortDir * valA.localeCompare(valB);
         }
@@ -1089,16 +1186,19 @@ export const getLoginReport = async (params = {}) => {
 
     const query = {};
 
-    if (role && role !== 'All') {
-        query.role = role;
+    const safeRole = safeString(role, 'All');
+    const safeStatus = safeString(status, 'All');
+    if (safeRole && safeRole !== 'All') {
+        query.role = safeRole;
     }
 
-    if (status && status !== 'All') {
-        query.status = status;
+    if (safeStatus && safeStatus !== 'All') {
+        query.status = safeStatus;
     }
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeSearch = escapeRegex(safeString(search, ''));
+    if (safeSearch) {
+        const regex = new RegExp(safeSearch, 'i');
         query.$or = [
             { userName: regex },
             { userEmail: regex },
@@ -1110,8 +1210,9 @@ export const getLoginReport = async (params = {}) => {
 
     applyDateRange(query, 'loginAt', startDate, endDate);
 
+    const validSort = safeSortField(sortBy, ['loginAt', 'userName', 'userEmail', 'status', 'role'], 'loginAt');
     const sortOptions = {};
-    sortOptions[sortBy] = sortOrder === 'asc' ? 1 : -1;
+    sortOptions[validSort] = sortOrder === 'asc' ? 1 : -1;
 
     const pageNum = parseInt(page, 10) || 1;
     const limitNum = parseInt(limit, 10) || 50;
@@ -1380,6 +1481,11 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
 
         applyExcelStyles(sheet);
     } else if (reportType === 'logins') {
+        if (!user || user.role !== 'Admin') {
+            const err = new Error('Access denied. Admin privileges required to export login audit logs.');
+            err.statusCode = 403;
+            throw err;
+        }
         return await generateLoginReportExportBuffer(format, params);
     } else {
         // Default: Tools Inventory Report
@@ -1427,6 +1533,8 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
         applyExcelStyles(sheet);
     }
 
+    sanitizeWorkbookCells(workbook);
+
     if (format === 'csv') {
         return await workbook.csv.writeBuffer();
     }
@@ -1445,10 +1553,13 @@ export const generateLoginReportExportBuffer = async (format = 'excel', params =
     } = params;
 
     const query = {};
-    if (role && role !== 'All') query.role = role;
-    if (status && status !== 'All') query.status = status;
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeRole = safeString(role, 'All');
+    const safeStatus = safeString(status, 'All');
+    if (safeRole && safeRole !== 'All') query.role = safeRole;
+    if (safeStatus && safeStatus !== 'All') query.status = safeStatus;
+    const safeSearch = escapeRegex(safeString(search, ''));
+    if (safeSearch) {
+        const regex = new RegExp(safeSearch, 'i');
         query.$or = [
             { userName: regex },
             { userEmail: regex },
@@ -1458,8 +1569,9 @@ export const generateLoginReportExportBuffer = async (format = 'excel', params =
     }
     applyDateRange(query, 'loginAt', startDate, endDate);
 
+    const validSort = safeSortField(sortBy, ['loginAt', 'userName', 'userEmail', 'status', 'role'], 'loginAt');
     const sortOptions = {};
-    sortOptions[sortBy] = sortOrder === 'asc' ? 1 : -1;
+    sortOptions[validSort] = sortOrder === 'asc' ? 1 : -1;
 
     const logs = await LoginLog.find(query)
         .populate('user', 'name email user_id role')
@@ -1533,6 +1645,8 @@ export const generateLoginReportExportBuffer = async (format = 'excel', params =
             }
         }
     });
+
+    sanitizeWorkbookCells(workbook);
 
     if (format === 'csv') {
         return await workbook.csv.writeBuffer();

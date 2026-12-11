@@ -1,3 +1,4 @@
+import path from 'path';
 import express from 'express';
 import multer from 'multer';
 import {
@@ -21,7 +22,27 @@ import { importController } from '../controllers/import.controller.js';
 import { authenticate, requirePagePermission, requireAdmin, restrictInspectionUser } from '../middleware/auth.middleware.js';
 
 const router = express.Router();
-const upload = multer({ storage: multer.memoryStorage() });
+const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 15 * 1024 * 1024 }, // 15MB max spreadsheet upload
+    fileFilter: (req, file, cb) => {
+        const ext = path.extname(file.originalname || '').toLowerCase();
+        const mime = (file.mimetype || '').toLowerCase();
+        const allowedExt = /^\.(xlsx|xls|csv)$/i.test(ext);
+        const allowedMime = /^(application\/(vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|vnd\.ms-excel|csv)|text\/csv|text\/plain)$/i.test(mime);
+        if (allowedExt && allowedMime) {
+            return cb(null, true);
+        }
+        return cb(new Error('Invalid spreadsheet format. Allowed formats: .xlsx, .xls, .csv'));
+    }
+});
+
+const rejectVendor = (message = 'Access denied. Vendors cannot perform this operation.') => (req, res, next) => {
+    if (req.user && req.user.role === 'Vendor') {
+        return res.status(403).json({ success: false, message });
+    }
+    next();
+};
 
 router.use(authenticate, requirePagePermission("/stores"));
 
@@ -83,7 +104,7 @@ router.get('/:storeId/tools', getToolsByStoreId);
 /**
  * [SHARED] POST /api/stores/:storeId/tools - Add a new tool to store inventory
  */
-router.post('/:storeId/tools', createToolInStore);
+router.post('/:storeId/tools', rejectVendor('Vendors cannot create tools.'), restrictInspectionUser('creating tools'), createToolInStore);
 
 /**
  * [SHARED] POST /api/stores/:storeId/tools/bulk-edit - Bulk edit multiple tool properties
@@ -98,7 +119,7 @@ router.post('/:storeId/tools/bulk-delete', requireAdmin, bulkDeleteTools);
 /**
  * [SHARED] POST /api/stores/:storeId/tools/transfer - Transfer tools to another store
  */
-router.post('/:storeId/tools/transfer', restrictInspectionUser('transferring tools'), transferTools);
+router.post('/:storeId/tools/transfer', rejectVendor('Vendors cannot transfer tools.'), restrictInspectionUser('transferring tools'), transferTools);
 
 // ==========================================
 // [SHARED] Bulk Import Core Endpoints
@@ -108,22 +129,22 @@ router.post('/:storeId/tools/transfer', restrictInspectionUser('transferring too
 /**
  * [SHARED] GET /api/stores/:storeId/tools/bulk-import/sample - Download sample Excel template
  */
-router.get('/:storeId/tools/bulk-import/sample', importController.downloadStoreToolsSample);
+router.get('/:storeId/tools/bulk-import/sample', rejectVendor(), restrictInspectionUser('downloading import templates'), importController.downloadStoreToolsSample);
 
 /**
  * [SHARED] GET /api/stores/tools/bulk-import/sample - Fallback sample template route
  */
-router.get('/tools/bulk-import/sample', importController.downloadStoreToolsSample);
+router.get('/tools/bulk-import/sample', rejectVendor(), restrictInspectionUser('downloading import templates'), importController.downloadStoreToolsSample);
 
 /**
  * [SHARED] POST /api/stores/:storeId/tools/bulk-import/preview - Validate and preview uploaded spreadsheet
  */
-router.post('/:storeId/tools/bulk-import/preview', upload.single('file'), importController.previewStoreToolsImport);
+router.post('/:storeId/tools/bulk-import/preview', rejectVendor('Vendors cannot import tools.'), restrictInspectionUser('importing tools'), upload.single('file'), importController.previewStoreToolsImport);
 
 /**
  * [SHARED] POST /api/stores/:storeId/tools/bulk-import/commit - Commit validated import job
  */
-router.post('/:storeId/tools/bulk-import/commit', importController.commitStoreToolsImport);
+router.post('/:storeId/tools/bulk-import/commit', rejectVendor('Vendors cannot import tools.'), restrictInspectionUser('importing tools'), importController.commitStoreToolsImport);
 
 // ==========================================
 // [WEB] Import Job Management & SSE Progress Streams
@@ -133,21 +154,21 @@ router.post('/:storeId/tools/bulk-import/commit', importController.commitStoreTo
 /**
  * [WEB] GET /api/stores/:storeId/tools/bulk-import/jobs/:jobId - Query import job status
  */
-router.get('/:storeId/tools/bulk-import/jobs/:jobId', importController.getImportedJobTools);
+router.get('/:storeId/tools/bulk-import/jobs/:jobId', rejectVendor(), restrictInspectionUser('viewing import jobs'), importController.getImportedJobTools);
 
 /**
  * [WEB] GET /api/stores/:storeId/tools/bulk-import/jobs/:jobId/records - Paginated job preview records
  */
-router.get('/:storeId/tools/bulk-import/jobs/:jobId/records', importController.getImportJobRecords);
+router.get('/:storeId/tools/bulk-import/jobs/:jobId/records', rejectVendor(), restrictInspectionUser('viewing import jobs'), importController.getImportJobRecords);
 
 /**
  * [WEB] GET /api/stores/:storeId/tools/bulk-import/jobs/:jobId/progress - SSE stream for real-time progress
  */
-router.get('/:storeId/tools/bulk-import/jobs/:jobId/progress', importController.streamImportJobProgress);
+router.get('/:storeId/tools/bulk-import/jobs/:jobId/progress', rejectVendor(), restrictInspectionUser('viewing import progress'), importController.streamImportJobProgress);
 
 /**
  * [WEB] GET /api/stores/:storeId/tools/bulk-import/jobs/:jobId/imported-tools - Retrieve all imported tools
  */
-router.get('/:storeId/tools/bulk-import/jobs/:jobId/imported-tools', importController.getImportedJobTools);
+router.get('/:storeId/tools/bulk-import/jobs/:jobId/imported-tools', rejectVendor(), restrictInspectionUser('viewing imported tools'), importController.getImportedJobTools);
 
 export default router;

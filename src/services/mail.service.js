@@ -75,9 +75,6 @@ const getTransporter = () => {
             auth: {
                 user: env.SMTP_USER,
                 pass: env.SMTP_PASS
-            },
-            tls: {
-                rejectUnauthorized: false
             }
         });
         console.log(`[MailService] Initialized pooled SMTP transporter (${env.SMTP_HOST}:${env.SMTP_PORT})`);
@@ -265,12 +262,17 @@ Security Notice: Never share this OTP with anyone. If you did not initiate this 
         }
     }
 
-    // Development / Fallback Console Logger
+    // Development-only Console Logger (never print OTPs in production)
+    if (env.NODE_ENV === 'production') {
+        console.error(`[MailService] Failed to deliver OTP email to ${toEmail} in production.`);
+        return { sent: false, devMode: false };
+    }
+
     console.log(`\n=============================================================`);
     console.log(`[L&T AUTH DEV MODE] EMAIL OTP GENERATED FOR: ${toEmail}`);
     console.log(`RECIPIENT NAME: ${recipientName}`);
     console.log(`VERIFICATION CODE: [ ${otp} ]`);
-    console.log(`VALIDITY: 10 MINUTES`);
+    console.log(`VALIDITY: 5 MINUTES`);
     console.log(`=============================================================\n`);
 
     return { sent: true, devMode: true };

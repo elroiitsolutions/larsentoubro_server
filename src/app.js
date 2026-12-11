@@ -19,7 +19,14 @@ const configuredOrigins = env.CORS_ORIGINS
 
 // Security and utility middlewares
 app.use(helmet({
-    crossOriginResourcePolicy: { policy: "cross-origin" }
+    contentSecurityPolicy: {
+        directives: {
+            defaultSrc: ["'none'"],
+            frameAncestors: ["'none'"]
+        }
+    },
+    crossOriginResourcePolicy: { policy: 'same-origin' },
+    referrerPolicy: { policy: 'no-referrer' }
 }));
 app.use(cors({
     origin: (origin, callback) => {
@@ -43,8 +50,8 @@ app.use(cors({
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'X-Requested-With', 'X-Poll-Secret']
 }));
-app.use(express.json({ limit: '5mb' }));
-app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Health check endpoint
 app.get('/ping', (req, res) => {
@@ -56,7 +63,7 @@ app.use('/api', apiLimiter, routes);
 
 // 404 Handler
 app.use((req, res, next) => {
-    res.status(404).json({ success: false, message: `Route ${req.originalUrl} not found` });
+    res.status(404).json({ success: false, message: 'Route not found' });
 });
 
 // Global Error Handler
