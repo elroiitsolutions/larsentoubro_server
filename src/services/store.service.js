@@ -152,12 +152,36 @@ const getStoreById = async (id, assignedToolIds = null) => {
     return obj;
 };
 
+const syncStoreAliasPair = (data, existing, primaryKey, aliasKey) => {
+    const existingPrimary = existing?.[primaryKey];
+    const existingAlias = existing?.[aliasKey];
+
+    if (
+        data[primaryKey] !== undefined &&
+        data[primaryKey] !== existingPrimary &&
+        (data[aliasKey] === undefined || data[aliasKey] === existingAlias)
+    ) {
+        data[aliasKey] = data[primaryKey];
+    } else if (
+        data[aliasKey] !== undefined &&
+        data[aliasKey] !== existingAlias &&
+        (data[primaryKey] === undefined || data[primaryKey] === existingPrimary)
+    ) {
+        data[primaryKey] = data[aliasKey];
+    } else {
+        if (data[aliasKey] && !data[primaryKey]) data[primaryKey] = data[aliasKey];
+        if (data[primaryKey] && !data[aliasKey]) data[aliasKey] = data[primaryKey];
+    }
+};
+
 const updateStore = async (id, updateData) => {
     const data = stripDangerousKeys(updateData);
-    if (data.storeName && !data.name) data.name = data.storeName;
-    if (data.name && !data.storeName) data.storeName = data.name;
-    if (data.managerName && !data.manager) data.manager = data.managerName;
-    if (data.manager && !data.managerName) data.managerName = data.manager;
+    const existing = await Store.findById(id).lean();
+    if (!existing) return null;
+
+    syncStoreAliasPair(data, existing, 'name', 'storeName');
+    syncStoreAliasPair(data, existing, 'manager', 'managerName');
+
     return await Store.findByIdAndUpdate(id, { $set: data }, { new: true, runValidators: true });
 };
 

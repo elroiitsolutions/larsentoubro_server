@@ -1,26 +1,25 @@
 import { Router } from 'express';
 import guestUserController from '../controllers/guestUser.controller.js';
-import { authenticate, requireCreateUserPermission } from '../middleware/auth.middleware.js';
+import { authenticate, requireUsersViewPermission, requireCreateUserPermission } from '../middleware/auth.middleware.js';
 
 const router = Router();
 
-// All routes require authentication and permission to create/manage sub-users
+// All routes require authentication
 router.use(authenticate);
-router.use(requireCreateUserPermission);
 
-// Expiry notifications (14th-day warnings)
-router.get('/notifications', guestUserController.getExpiringNotifications);
+// Expiry notifications (14th-day warnings) — requires Create & Manage Subusers
+router.get('/notifications', requireCreateUserPermission, guestUserController.getExpiringNotifications);
 
-// Guest User CRUD
-router.post('/', guestUserController.createGuestUser);
-router.get('/', guestUserController.getGuestUsers);
-router.get('/:id', guestUserController.getGuestUserById);
-router.put('/:id', guestUserController.updateGuestUser);
-router.delete('/:id', guestUserController.deleteGuestUser);
+// Guest User CRUD (View allowed for /users page access; mutations require Create & Manage Subusers)
+router.post('/', requireCreateUserPermission, guestUserController.createGuestUser);
+router.get('/', requireUsersViewPermission, guestUserController.getGuestUsers);
+router.get('/:id', requireUsersViewPermission, guestUserController.getGuestUserById);
+router.put('/:id', requireCreateUserPermission, guestUserController.updateGuestUser);
+router.delete('/:id', requireCreateUserPermission, guestUserController.deleteGuestUser);
 
 // Extension actions
-router.post('/:id/extend', guestUserController.extendGuestUser);
-router.post('/:id/reject', guestUserController.rejectGuestUser);
+router.post('/:id/extend', requireCreateUserPermission, guestUserController.extendGuestUser);
+router.post('/:id/reject', requireCreateUserPermission, guestUserController.rejectGuestUser);
 
 export default router;
 
