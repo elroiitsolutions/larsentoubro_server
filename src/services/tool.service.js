@@ -33,6 +33,12 @@ import {
 const statusCountsCache = new Map();
 const filterOptionsCache = new Map();
 
+// Strip internal soft-delete / restore collision prefixes before logging or displaying tool IDs
+const cleanTrashPrefix = (id) => {
+    if (!id) return '';
+    return String(id).replace(/(?:__TRASHED_|__RESTORE_TEMP_)[^_\s,]+_/g, '');
+};
+
 export const invalidateStoreStatusCache = (storeId) => {
     if (!storeId) {
         statusCountsCache.clear();
@@ -1231,6 +1237,7 @@ const deleteToolById = async (id, user = {}) => {
     }
 
     // UNPRINTED TOOL -> Soft Delete to Trash
+    const displayToolId = cleanTrashPrefix(tool.toolId) || tool._id.toString();
     tool.isDeleted = true;
     tool.isScrapped = false;
     tool.status = 'Deleted';
@@ -1247,13 +1254,14 @@ const deleteToolById = async (id, user = {}) => {
         action: 'Delete Unprinted Tool',
         store: tool.currentSite || tool.store,
         affectedToolsCount: 1,
-        toolIds: [tool.toolId],
-        remarks: `Soft deleted unprinted tool ${tool.toolId} to Trash`
+        toolIds: [displayToolId],
+        remarks: `Soft deleted unprinted tool ${displayToolId} to Trash`
     });
     await auditLog.save();
 
     invalidateStoreStatusCache(tool.currentSite || tool.store);
     invalidateStoreStatusCache();
+    import('./dashboard.service.js').then((m) => m.invalidateDashboardCache?.()).catch(() => {});
     return tool;
 };
 
@@ -1310,7 +1318,7 @@ const bulkDeleteTools = async ({ toolIds, storeId, user }) => {
 
     const deleteOps = [];
     for (const tool of toolsToDelete) {
-        targetToolIds.push(tool.toolId || tool._id.toString());
+        targetToolIds.push(cleanTrashPrefix(tool.toolId) || tool._id.toString());
         const originalSerial = tool.originalSerialNumber || tool.serialNumber;
 
         // Soft delete unprinted tool to Trash - WILL resequence
@@ -1397,6 +1405,20 @@ const getDeletedTools = async (params = {}, user = null) => {
 
     const validSort = safeSortField(sortBy, ['deletedAt', 'toolId', 'description', 'createdAt'], 'deletedAt');
     const sort = { [validSort]: sortOrder === 'asc' ? 1 : -1 };
+
+    // Fast lean ID-only path for multi-page Select All in Trash
+    if (params.onlyIds === 'true' || params.onlyIds === true || params.allIds === 'true' || params.allIds === true) {
+        const leanTools = await Tool.find(query)
+            .select('_id toolId')
+            .sort(sort)
+            .lean();
+        return {
+            ids: leanTools.map(t => t._id.toString()),
+            data: leanTools,
+            total: leanTools.length
+        };
+    }
+
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
     const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 10));
     const skip = (pageNum - 1) * limitNum;
@@ -1582,9 +1604,9 @@ const getScrappedTools = async (params = {}, user = null) => {
     };
 };
 
-const markToolsAsPrinted = async ({ toolIds, user }) => {
+const updateToolsPrintStatus = async ({ toolIds, user, isPrinted, action, buildRemarks }) => {
     if (!Array.isArray(toolIds) || toolIds.length === 0) {
-        throw new Error('Specific tool IDs must be selected to mark as printed');
+        throw new Error(`Specific tool IDs must be selected to ${isPrinted ? 'mark' : 'unmark'} as printed`);
     }
 
     const userInfo = {
@@ -1594,67 +1616,61 @@ const markToolsAsPrinted = async ({ toolIds, user }) => {
     };
 
     const storeFilter = buildUserStoreFilter(user);
+    const matchedTools = await Tool.find({ _id: { $in: toolIds }, ...storeFilter })
+        .select('_id toolId currentSite store')
+        .lean();
+
+    const resolvedToolIds = matchedTools
+        .map(t => t.toolId || String(t._id))
+        .filter(Boolean);
+    const affectedStoreIds = Array.from(
+        new Set(matchedTools.map(t => String(t.currentSite || t.store || '')).filter(Boolean))
+    );
+
+    const updateFields = isPrinted
+        ? { isPrinted: true, printedAt: new Date(), printedBy: userInfo }
+        : { isPrinted: false, printedAt: null, printedBy: null };
+
     const result = await Tool.updateMany(
         { _id: { $in: toolIds }, ...storeFilter },
-        {
-            $set: {
-                isPrinted: true,
-                printedAt: new Date(),
-                printedBy: userInfo
-            }
-        }
+        { $set: updateFields }
     );
 
     const auditLog = new ToolAuditLog({
         user: userInfo,
         dateTime: new Date(),
+        action,
+        store: affectedStoreIds[0] || undefined,
+        affectedToolsCount: result.modifiedCount,
+        toolIds: resolvedToolIds.slice(0, 500),
+        remarks: buildRemarks(result.modifiedCount)
+    });
+    await auditLog.save();
+
+    affectedStoreIds.forEach(sId => invalidateStoreStatusCache(sId));
+    invalidateStoreStatusCache();
+    import('./dashboard.service.js').then((m) => m.invalidateDashboardCache?.()).catch(() => {});
+
+    return { count: result.modifiedCount };
+};
+
+const markToolsAsPrinted = async ({ toolIds, user }) =>
+    updateToolsPrintStatus({
+        toolIds,
+        user,
+        isPrinted: true,
         action: 'Mark Tools Printed',
-        affectedToolsCount: result.modifiedCount,
-        toolIds,
-        remarks: `Marked ${result.modifiedCount} tools as Printed`
+        buildRemarks: (count) => `Marked ${count} tools as Printed`
     });
-    await auditLog.save();
 
-    invalidateStoreStatusCache();
-    return { count: result.modifiedCount };
-};
-
-const unmarkToolsAsPrinted = async ({ toolIds, user }) => {
-    if (!Array.isArray(toolIds) || toolIds.length === 0) {
-        throw new Error('Specific tool IDs must be selected to unmark as printed');
-    }
-
-    const userInfo = {
-        _id: user?._id || null,
-        name: user?.name || user?.username || 'System User',
-        email: user?.email || 'system@landt.com'
-    };
-
-    const storeFilter = buildUserStoreFilter(user);
-    const result = await Tool.updateMany(
-        { _id: { $in: toolIds }, ...storeFilter },
-        {
-            $set: {
-                isPrinted: false,
-                printedAt: null,
-                printedBy: null
-            }
-        }
-    );
-
-    const auditLog = new ToolAuditLog({
-        user: userInfo,
-        dateTime: new Date(),
+const unmarkToolsAsPrinted = async ({ toolIds, user }) =>
+    updateToolsPrintStatus({
+        toolIds,
+        user,
+        isPrinted: false,
         action: 'Unmark Tools Printed',
-        affectedToolsCount: result.modifiedCount,
-        toolIds,
-        remarks: `Unmarked ${result.modifiedCount} tools as Printed (reverted to Not Printed)`
+        buildRemarks: (count) => `Unmarked ${count} tools as Printed (reverted to Not Printed)`
     });
-    await auditLog.save();
-
-    invalidateStoreStatusCache();
-    return { count: result.modifiedCount };
-};
 
 const restoreToolById = async (id, user = {}) => {
     const scopeFilter = buildUserStoreFilter(user);
@@ -1777,14 +1793,65 @@ const bulkRestoreTools = async ({ toolIds, user }) => {
         _id: { $in: toolIds },
         ...scopeFilter,
         $or: [{ isDeleted: true }, { isScrapped: true }]
-    });
+    })
+        .select('_id toolId project currentSite store isPrinted originalSerialNumber serialNumber description metalType toolVariant capacity safeWorkingLoad dateOfSupply purchaserName')
+        .lean();
 
     if (!toolsToRestore || toolsToRestore.length === 0) {
         return { count: 0, message: 'No deleted or scrapped tools found to restore' };
     }
 
-    // Group tools by project for fast bulk collision resolution
+    // Preload active toolIds and highest serial numbers once per unique project (avoids N+1 queries on thousands of tools)
+    const unprintedProjIds = new Set();
+    for (const tool of toolsToRestore) {
+        if (!tool.isPrinted) {
+            const projId = tool.project || tool.currentSite;
+            if (projId) {
+                unprintedProjIds.add(projId._id ? projId._id.toString() : projId.toString());
+            }
+        }
+    }
+
+    const existingToolIdsByProject = new Map();
     const projectHighestSerial = new Map();
+
+    if (unprintedProjIds.size > 0) {
+        const preloaded = await Promise.all(
+            Array.from(unprintedProjIds).map(async (projIdStr) => {
+                const isObjId = mongoose.Types.ObjectId.isValid(projIdStr);
+                const projFilter = {
+                    $or: [
+                        { project: projIdStr },
+                        ...(isObjId ? [{ project: new mongoose.Types.ObjectId(projIdStr) }] : []),
+                        { currentSite: projIdStr },
+                        ...(isObjId ? [{ currentSite: new mongoose.Types.ObjectId(projIdStr) }] : [])
+                    ]
+                };
+                const activeDocs = await Tool.find({
+                    ...projFilter,
+                    _id: { $nin: toolIds },
+                    isDeleted: { $ne: true }
+                })
+                    .select('toolId serialNumber')
+                    .lean();
+                return { projIdStr, activeDocs };
+            })
+        );
+
+        for (const { projIdStr, activeDocs } of preloaded) {
+            const idSet = new Set();
+            let maxSerial = 1;
+            for (const doc of activeDocs) {
+                if (doc.toolId) idSet.add(doc.toolId);
+                if (typeof doc.serialNumber === 'number' && doc.serialNumber > maxSerial) {
+                    maxSerial = doc.serialNumber;
+                }
+            }
+            existingToolIdsByProject.set(projIdStr, idSet);
+            projectHighestSerial.set(projIdStr, maxSerial);
+        }
+    }
+
     const reservedToolIdsInBatch = new Set();
     const affectedStoreIds = new Set();
     const restoreOps = [];
@@ -1798,7 +1865,7 @@ const bulkRestoreTools = async ({ toolIds, user }) => {
         if (tool.currentSite) affectedStoreIds.add(tool.currentSite.toString());
         else if (tool.store) affectedStoreIds.add(tool.store.toString());
 
-        let cleanToolId = (tool.toolId || '')
+        const cleanToolId = (tool.toolId || '')
             .replace(/^__TRASHED_[^_]+_/, '')
             .replace(/^__RESTORE_TEMP_[^_]+_/, '');
 
@@ -1806,52 +1873,30 @@ const bulkRestoreTools = async ({ toolIds, user }) => {
         let finalToolId = cleanToolId;
 
         if (wasUnprinted && projIdStr) {
-            const isObjId = mongoose.Types.ObjectId.isValid(projIdStr);
-            const projFilter = {
-                $or: [
-                    { project: projIdStr },
-                    ...(isObjId ? [{ project: new mongoose.Types.ObjectId(projIdStr) }] : []),
-                    { currentSite: projIdStr },
-                    ...(isObjId ? [{ currentSite: new mongoose.Types.ObjectId(projIdStr) }] : [])
-                ]
-            };
-
-            // Check if cleanToolId is already in use by active tools in DB or by a prior tool in this batch
-            const isCollidingInDb = await Tool.findOne({
-                ...projFilter,
-                _id: { $nin: toolIds },
-                isDeleted: { $ne: true },
-                toolId: cleanToolId
-            }).select('_id').lean();
-
+            const existingSet = existingToolIdsByProject.get(projIdStr);
+            const isCollidingInDb = existingSet ? existingSet.has(cleanToolId) : false;
             const isCollidingInBatch = reservedToolIdsInBatch.has(`${projIdStr}_${cleanToolId}`);
 
             if (isCollidingInDb || isCollidingInBatch) {
-                // Determine next serial for this project
-                if (!projectHighestSerial.has(projIdStr)) {
-                    const highestDoc = await Tool.findOne({
-                        ...projFilter,
-                        _id: { $nin: toolIds },
-                        isDeleted: { $ne: true }
-                    }).sort({ serialNumber: -1 }).select('serialNumber').lean();
-                    projectHighestSerial.set(projIdStr, Math.max(1, (highestDoc?.serialNumber || 0)));
-                }
-
-                let nextSerial = projectHighestSerial.get(projIdStr) + 1;
-                let generatedId = ToolIdGenerator.generateToolId(tool, nextSerial);
+                let nextSerial = (projectHighestSerial.get(projIdStr) || 1) + 1;
+                const toolData = { ...tool, isBulk: true };
+                let generatedId = ToolIdGenerator.generateToolId(toolData, nextSerial);
 
                 while (
                     reservedToolIdsInBatch.has(`${projIdStr}_${generatedId}`) ||
-                    await Tool.findOne({ ...projFilter, _id: { $nin: toolIds }, isDeleted: { $ne: true }, toolId: generatedId }).select('_id').lean()
+                    (existingSet ? existingSet.has(generatedId) : false)
                 ) {
                     nextSerial++;
-                    generatedId = ToolIdGenerator.generateToolId(tool, nextSerial);
+                    generatedId = ToolIdGenerator.generateToolId(toolData, nextSerial);
                 }
 
                 projectHighestSerial.set(projIdStr, nextSerial);
                 finalSerial = nextSerial;
                 finalToolId = generatedId;
             }
+        }
+
+        if (projIdStr) {
             reservedToolIdsInBatch.add(`${projIdStr}_${finalToolId}`);
         }
 
@@ -1879,8 +1924,9 @@ const bulkRestoreTools = async ({ toolIds, user }) => {
         });
     }
 
-    if (restoreOps.length > 0) {
-        await Tool.bulkWrite(restoreOps, { ordered: false });
+    const CHUNK_SIZE = 2000;
+    for (let i = 0; i < restoreOps.length; i += CHUNK_SIZE) {
+        await Tool.bulkWrite(restoreOps.slice(i, i + CHUNK_SIZE), { ordered: false });
     }
 
     const auditLog = new ToolAuditLog({
@@ -1911,7 +1957,7 @@ const permanentDeleteToolById = async (id, user = {}) => {
     if (!tool) throw new Error('Tool not found or outside your assigned stores');
 
     const projectId = tool.project || tool.currentSite;
-    const toolIdStr = tool.toolId || tool._id.toString();
+    const toolIdStr = cleanTrashPrefix(tool.toolId) || tool._id.toString();
     const storeId = tool.currentSite || tool.store;
     // Resequence ONLY if an active unprinted tool was deleted directly (not already soft-deleted in Trash)
     const wasActiveUnprinted = !tool.isDeleted && !tool.isPrinted;
@@ -1955,6 +2001,7 @@ const permanentDeleteToolById = async (id, user = {}) => {
     filterOptionsCache.clear();
     }
     invalidateStoreStatusCache();
+    import('./dashboard.service.js').then((m) => m.invalidateDashboardCache?.()).catch(() => {});
 
     return { success: true, message: 'Tool permanently deleted' };
 };
@@ -1980,7 +2027,7 @@ const bulkPermanentDeleteTools = async ({ toolIds, user }) => {
     const targetToolIds = [];
 
     for (const tool of toolsToDelete) {
-        targetToolIds.push(tool.toolId || tool._id.toString());
+        targetToolIds.push(cleanTrashPrefix(tool.toolId) || tool._id.toString());
         if (tool.currentSite) affectedStoreIds.add(tool.currentSite.toString());
         else if (tool.store) affectedStoreIds.add(tool.store.toString());
 
@@ -2030,6 +2077,7 @@ const bulkPermanentDeleteTools = async ({ toolIds, user }) => {
         invalidateStoreStatusCache(sId);
     }
     invalidateStoreStatusCache();
+    import('./dashboard.service.js').then((m) => m.invalidateDashboardCache?.()).catch(() => {});
 
     return { count: toolsToDelete.length, auditLogId: auditLog._id };
 };

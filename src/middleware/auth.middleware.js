@@ -103,6 +103,33 @@ const enforceSubuserHierarchy = async (user) => {
     return user;
 };
 
+const GUEST_PUBLIC_AUTH_PATHS = [
+    '/api/users/login',
+    '/api/users/request-otp',
+    '/api/users/verify-otp',
+    '/api/users/guest-login',
+    '/api/users/guest/request-otp',
+    '/api/users/guest/verify-otp'
+];
+
+const isGuestAllowedPath = (originalUrl = '', includePublicAuth = false) => {
+    const path = String(originalUrl).split('?')[0];
+    if (
+        path === '/api/users/me' ||
+        path === '/api/users/logout' ||
+        path.startsWith('/api/tools/lookup-validity')
+    ) {
+        return true;
+    }
+    if (
+        includePublicAuth &&
+        (GUEST_PUBLIC_AUTH_PATHS.includes(path) || path.startsWith('/api/users/login-request/'))
+    ) {
+        return true;
+    }
+    return false;
+};
+
 export const attachUser = async (req, res, next) => {
     try {
         if (mongoose.connection.readyState !== 1) {
@@ -177,10 +204,7 @@ export const authenticate = async (req, res, next) => {
                         message: 'Your guest account has expired. Please contact your administrator to extend your access.'
                     });
                 }
-                const path = req.originalUrl.split('?')[0];
-                const allowed = ['/api/users/me', '/api/tools/lookup-validity'];
-                const isAllowed = allowed.some(p => path === p || path.startsWith('/api/tools/lookup-validity'));
-                if (!isAllowed) {
+                if (!isGuestAllowedPath(req.originalUrl, true)) {
                     return res.status(403).json({
                         success: false,
                         message: 'Access denied. Guest users are restricted to the QR Scanner tool lookup only.'
@@ -292,10 +316,7 @@ export const authenticate = async (req, res, next) => {
                     message: 'Your guest account has expired. Please contact your administrator to extend your access.'
                 });
             }
-            const path = req.originalUrl.split('?')[0];
-            const allowed = ['/api/users/me', '/api/tools/lookup-validity'];
-            const isAllowed = allowed.some(p => path === p || path.startsWith('/api/tools/lookup-validity'));
-            if (!isAllowed) {
+            if (!isGuestAllowedPath(req.originalUrl, true)) {
                 return res.status(403).json({
                     success: false,
                     message: 'Access denied. Guest users are restricted to the QR Scanner tool lookup only.'
@@ -323,11 +344,38 @@ export const requireAdmin = (req, res, next) => {
     next();
 };
 
+export const hasUsersViewPermission = (user) => {
+    if (!user) return false;
+    if (user.role === 'Admin') return true;
+    if (user.role === 'Subuser' || user.role === 'Vendor' || user.role === 'Guest') return false;
+    if (user.canCreateUser) return true;
+    const pages = Array.isArray(user.allowedPages) ? user.allowedPages : [];
+    return pages.some(p => {
+        const s = String(p || '').trim().toLowerCase();
+        return s === '/users' || s.startsWith('/users/');
+    });
+};
+
+export const hasCreateUserPermission = (user) => hasUsersViewPermission(user);
+
+export const requireUsersViewPermission = (req, res, next) => {
+    if (!req.user) {
+        return res.status(401).json({ success: false, message: 'Authentication required' });
+    }
+    if (hasUsersViewPermission(req.user)) {
+        return next();
+    }
+    return res.status(403).json({
+        success: false,
+        message: 'Access denied. You do not have permission to view users or subusers.'
+    });
+};
+
 export const requireCreateUserPermission = (req, res, next) => {
     if (!req.user) {
         return res.status(401).json({ success: false, message: 'Authentication required' });
     }
-    if (req.user.role === 'Admin' || req.user.canCreateUser) {
+    if (hasCreateUserPermission(req.user)) {
         return next();
     }
     return res.status(403).json({
@@ -338,13 +386,7 @@ export const requireCreateUserPermission = (req, res, next) => {
 
 export const restrictGuestAccess = (req, res, next) => {
     if (req.user && req.user.role === 'Guest') {
-        const allowedPaths = [
-            '/api/users/me',
-            '/api/tools/lookup-validity'
-        ];
-        const path = req.originalUrl.split('?')[0];
-        const isAllowed = allowedPaths.some(p => path === p || path.startsWith('/api/tools/lookup-validity'));
-        if (!isAllowed) {
+        if (!isGuestAllowedPath(req.originalUrl, true)) {
             return res.status(403).json({
                 success: false,
                 message: 'Access denied. Guest users are restricted to the QR Scanner tool lookup only.'
