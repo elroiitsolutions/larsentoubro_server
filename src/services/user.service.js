@@ -115,7 +115,11 @@ const createSubuser = async (subuserData, actor) => {
         throw new Error('Parent user account not found.');
     }
 
-    if (actor.role !== 'Admin' && !parentUser.canCreateUser) {
+    const parentHasUsersPage = Array.isArray(parentUser.allowedPages) && parentUser.allowedPages.some(p => {
+        const s = String(p || '').trim().toLowerCase();
+        return s === '/users' || s.startsWith('/users/');
+    });
+    if (actor.role !== 'Admin' && (parentUser.role === 'Subuser' || (!parentUser.canCreateUser && !parentHasUsersPage))) {
         throw new Error('User does not have permission to create subusers.');
     }
 
@@ -300,6 +304,9 @@ const updateUser = async (id, updateData, actor = null) => {
     }
 
     enforcePagePermissions(data, user.role, user.allowedPages);
+    if (user.role !== 'Admin' && user.role !== 'Subuser' && data.allowedPages) {
+        data.canCreateUser = normalizeAllowedPages(data.allowedPages).includes('/users');
+    }
     Object.assign(user, data);
     await user.save();
 

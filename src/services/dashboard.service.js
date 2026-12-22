@@ -312,6 +312,26 @@ export const getDashboardStats = async (filters = {}, user = null) => {
             : Promise.resolve([])
     ]);
 
+    const auditHexIds = Array.from(
+        new Set(
+            auditLogs
+                .flatMap(l => (Array.isArray(l.toolIds) ? l.toolIds : []))
+                .map(v => String(v || '').trim())
+                .filter(v => /^[0-9a-fA-F]{24}$/.test(v))
+        )
+    );
+    const resolvedAuditToolIdMap = new Map();
+    if (auditHexIds.length > 0) {
+        const matchedAuditTools = await Tool.find({ _id: { $in: auditHexIds } })
+            .select('_id toolId')
+            .lean();
+        matchedAuditTools.forEach(t => {
+            if (t?._id && t?.toolId) {
+                resolvedAuditToolIdMap.set(t._id.toString(), t.toolId);
+            }
+        });
+    }
+
     const missingDateMap = new Map();
     missingRecords.forEach(rec => {
         const key = rec.tool ? rec.tool.toString() : null;
@@ -604,31 +624,46 @@ export const getDashboardStats = async (filters = {}, user = null) => {
         return String(u);
     };
 
+    const stripInternalToolPrefix = (val) => {
+        if (!val) return '';
+        return String(val).replace(/(?:__TRASHED_|__RESTORE_TEMP_)[^_\s,]+_/g, '');
+    };
+
     const activityFeed = [];
 
     movements.forEach(m => {
         activityFeed.push({
             id: `mov-${m._id}`,
             action: m.movementType === 'Delivery' ? 'Tool Issued' : m.movementType === 'Return' ? 'Tool Returned' : 'Tool Transferred',
-            toolId: m.toolIdStr || 'Tool',
+            toolId: stripInternalToolPrefix(m.toolIdStr) || 'Tool',
             user: formatUser(m.user),
-            details: `From: ${m.from} → To: ${m.to} (Ref: ${m.referenceNumber})`,
+            details: stripInternalToolPrefix(`From: ${m.from} → To: ${m.to} (Ref: ${m.referenceNumber})`),
             date: m.date || m.createdAt,
             type: m.movementType
         });
     });
 
     auditLogs.forEach(log => {
-        const toolLabel = log.toolId
-            || (Array.isArray(log.toolIds) && log.toolIds.length > 0
-                ? (log.toolIds.length > 2 ? `${log.toolIds.slice(0, 2).join(', ')} +${log.toolIds.length - 2}` : log.toolIds.join(', '))
+        const resolvedToolIds = Array.isArray(log.toolIds)
+            ? log.toolIds
+                .map(id => {
+                    const key = String(id || '').trim();
+                    const rawId = resolvedAuditToolIdMap.get(key) || key;
+                    return stripInternalToolPrefix(rawId);
+                })
+                .filter(Boolean)
+            : [];
+        const cleanSingleToolId = stripInternalToolPrefix(log.toolId);
+        const toolLabel = cleanSingleToolId
+            || (resolvedToolIds.length > 0
+                ? (resolvedToolIds.length > 2 ? `${resolvedToolIds.slice(0, 2).join(', ')} +${resolvedToolIds.length - 2}` : resolvedToolIds.join(', '))
                 : (log.affectedToolsCount ? `${log.affectedToolsCount} Tools` : 'System Tool'));
         activityFeed.push({
             id: `audit-${log._id}`,
             action: log.action || 'Tool Updated',
             toolId: toolLabel,
             user: formatUser(log.user),
-            details: log.details || log.remarks || 'Tool parameters updated',
+            details: stripInternalToolPrefix(log.details || log.remarks || 'Tool parameters updated'),
             date: log.timestamp || log.dateTime || log.createdAt,
             type: 'Audit'
         });

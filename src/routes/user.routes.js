@@ -2,7 +2,7 @@ import { Router } from 'express';
 import { userController, userDocUpload } from '../controllers/user.controller.js';
 import { validate } from '../middleware/validate.middleware.js';
 import { userValidator } from '../validators/user.validator.js';
-import { authenticate, requireAdmin, requireCreateUserPermission } from '../middleware/auth.middleware.js';
+import { authenticate, requireAdmin, requireUsersViewPermission, requireCreateUserPermission } from '../middleware/auth.middleware.js';
 import { authLimiter } from '../middleware/rateLimit.middleware.js';
 
 const router = Router();
@@ -109,7 +109,7 @@ router.get('/me', authenticate, userController.getCurrentUser);
 /**
  * [SHARED] GET /api/users/subusers - List subusers created by current user
  */
-router.get('/subusers', authenticate, requireCreateUserPermission, userController.getSubusers);
+router.get('/subusers', authenticate, requireUsersViewPermission, userController.getSubusers);
 
 /**
  * [SHARED] POST /api/users/subusers - Create a new subuser
@@ -172,7 +172,7 @@ router.get('/:id', authenticate, (req, res, next) => {
  * [SHARED] PUT /api/users/:id - Update user details, role, or store assignments (Admin only)
  */
 router.put('/:id', authenticate, (req, res, next) => {
-    if (req.user.role === 'Admin' || req.user.canCreateUser) {
+    if (req.user.role === 'Admin' || req.user.canCreateUser || (req.user.role !== 'Subuser' && req.user.allowedPages && req.user.allowedPages.includes('/users'))) {
         return next();
     }
     return res.status(403).json({ success: false, message: 'Access denied: Admin or User Management privileges required.' });

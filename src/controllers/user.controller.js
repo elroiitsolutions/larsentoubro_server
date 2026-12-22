@@ -11,6 +11,7 @@ import { Vendor } from '../models/vendor.model.js';
 import { GuestUser } from '../models/guestUser.model.js';
 import { parseUserAgent } from '../utils/deviceInfo.js';
 import { AUTH_COOKIE_NAME, clearAuthCookie, parseCookies, resolveSafeUploadPath, setAuthCookie } from '../utils/security.util.js';
+import { hasUsersViewPermission, hasCreateUserPermission } from '../middleware/auth.middleware.js';
 import mongoose from 'mongoose';
 import otpService from '../services/otp.service.js';
 import multer from 'multer';
@@ -195,8 +196,8 @@ const deleteUser = async (req, res, next) => {
 // Subuser Endpoints
 const getSubusers = async (req, res, next) => {
     try {
-        if (req.user.role !== 'Admin' && !req.user.canCreateUser) {
-            return res.status(403).json({ success: false, message: 'Access denied. You do not have permission to manage subusers.' });
+        if (!hasUsersViewPermission(req.user)) {
+            return res.status(403).json({ success: false, message: 'Access denied. You do not have permission to view subusers.' });
         }
         const subusers = await userService.getSubusers(req.user);
         res.status(200).json({ success: true, data: subusers });
@@ -207,7 +208,7 @@ const getSubusers = async (req, res, next) => {
 
 const createSubuser = async (req, res, next) => {
     try {
-        if (req.user.role !== 'Admin' && !req.user.canCreateUser) {
+        if (!hasCreateUserPermission(req.user)) {
             return res.status(403).json({ success: false, message: 'Access denied. You do not have permission to create subusers.' });
         }
         const cleanEmail = (req.body.email || '').trim().toLowerCase();
@@ -242,7 +243,7 @@ const createSubuser = async (req, res, next) => {
 
 const updateSubuser = async (req, res, next) => {
     try {
-        if (req.user.role !== 'Admin' && !req.user.canCreateUser) {
+        if (!hasCreateUserPermission(req.user)) {
             return res.status(403).json({ success: false, message: 'Access denied. You do not have permission to edit subusers.' });
         }
         const subuser = await userService.updateUser(req.params.id, req.body, req.user);
@@ -266,7 +267,7 @@ const updateSubuser = async (req, res, next) => {
 
 const deleteSubuser = async (req, res, next) => {
     try {
-        if (req.user.role !== 'Admin' && !req.user.canCreateUser) {
+        if (!hasCreateUserPermission(req.user)) {
             return res.status(403).json({ success: false, message: 'Access denied. You do not have permission to delete subusers.' });
         }
         const user = await userService.deleteUser(req.params.id, req.user);

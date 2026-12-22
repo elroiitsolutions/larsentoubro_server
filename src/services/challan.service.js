@@ -1037,6 +1037,11 @@ export const createReturnChallan = async (data, user = {}) => {
             challanType: 'Return',
             status: 'Completed',
             project: referenceDc.project || null,
+            siteCode: referenceDc.siteCode || '',
+            vendorCode: referenceDc.vendorCode || referenceDc.vendor?.vendorCode || '',
+            subcontractorName: referenceDc.subcontractorName || referenceDc.vendor?.name || '',
+            locationChainage: referenceDc.locationChainage || '',
+            workFrontLocation: referenceDc.workFrontLocation || '',
             vendor: referenceDc.vendor,
             store: referenceDc.store,
             challanDate: challanDate ? new Date(challanDate) : new Date(),
@@ -1724,6 +1729,23 @@ export const getChallans = async (params = {}) => {
         }
     }
 
+    // Backfill parent DC subcontractor address / siteCode onto Return Challans if missing on older records
+    const returnRefDcIds = Array.from(new Set(
+        data
+            .filter(c => c.challanType === 'Return' && c.referenceDcId && (!c.siteCode || !c.vendor?.address))
+            .map(c => String(c.referenceDcId))
+    )).filter(id => mongoose.Types.ObjectId.isValid(id));
+
+    const refDcMap = new Map();
+    if (returnRefDcIds.length > 0) {
+        const refDcs = await Challan.find({ _id: { $in: returnRefDcIds } })
+            .select('_id siteCode vendorCode subcontractorName locationChainage workFrontLocation vendor')
+            .lean();
+        for (const rd of refDcs) {
+            refDcMap.set(String(rd._id), rd);
+        }
+    }
+
     const normalizedData = data.map(c => {
         const rawCreator = c.createdBy || {};
         const matchedUser =
@@ -1738,8 +1760,19 @@ export const getChallans = async (params = {}) => {
                 : 'User';
         const resolvedRole = rawCreator.role || matchedUser?.role || fallbackRole;
 
+        const parentDc = c.referenceDcId ? refDcMap.get(String(c.referenceDcId)) : null;
+        const mergedVendor = parentDc
+            ? { ...(parentDc.vendor || {}), ...(c.vendor || {}), address: c.vendor?.address || parentDc.vendor?.address || '' }
+            : c.vendor;
+
         return {
             ...c,
+            siteCode: c.siteCode || parentDc?.siteCode || '',
+            vendorCode: c.vendorCode || parentDc?.vendorCode || mergedVendor?.vendorCode || '',
+            subcontractorName: c.subcontractorName || parentDc?.subcontractorName || mergedVendor?.name || '',
+            locationChainage: c.locationChainage || parentDc?.locationChainage || '',
+            workFrontLocation: c.workFrontLocation || parentDc?.workFrontLocation || '',
+            vendor: mergedVendor,
             status: (c.status === 'Returned' ? 'Completed' : c.status),
             createdBy: {
                 ...rawCreator,
@@ -1768,6 +1801,23 @@ export const getChallanById = async (id) => {
     }
     if (challan.status === 'Returned') {
         challan.status = 'Completed';
+    }
+    if (challan.challanType === 'Return' && challan.referenceDcId && (!challan.siteCode || !challan.vendor?.address)) {
+        const parentDc = await Challan.findById(challan.referenceDcId)
+            .select('siteCode vendorCode subcontractorName locationChainage workFrontLocation vendor')
+            .lean();
+        if (parentDc) {
+            challan.siteCode = challan.siteCode || parentDc.siteCode || '';
+            challan.vendorCode = challan.vendorCode || parentDc.vendorCode || '';
+            challan.subcontractorName = challan.subcontractorName || parentDc.subcontractorName || '';
+            challan.locationChainage = challan.locationChainage || parentDc.locationChainage || '';
+            challan.workFrontLocation = challan.workFrontLocation || parentDc.workFrontLocation || '';
+            challan.vendor = {
+                ...(parentDc.vendor || {}),
+                ...(challan.vendor || {}),
+                address: challan.vendor?.address || parentDc.vendor?.address || ''
+            };
+        }
     }
     if (Array.isArray(challan.items)) {
         challan.items = challan.items.map(it => {
