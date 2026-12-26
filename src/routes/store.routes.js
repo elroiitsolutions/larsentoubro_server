@@ -28,12 +28,12 @@ const upload = multer({
     fileFilter: (req, file, cb) => {
         const ext = path.extname(file.originalname || '').toLowerCase();
         const mime = (file.mimetype || '').toLowerCase();
-        const allowedExt = /^\.(xlsx|xls|csv)$/i.test(ext);
-        const allowedMime = /^(application\/(vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|vnd\.ms-excel|csv)|text\/csv|text\/plain)$/i.test(mime);
+        const allowedExt = /^\.(xlsx|csv)$/i.test(ext);
+        const allowedMime = /^(application\/(vnd\.openxmlformats-officedocument\.spreadsheetml\.sheet|csv)|text\/csv|text\/plain)$/i.test(mime);
         if (allowedExt && allowedMime) {
             return cb(null, true);
         }
-        return cb(new Error('Invalid spreadsheet format. Allowed formats: .xlsx, .xls, .csv'));
+        return cb(new Error('Invalid spreadsheet format. Allowed formats: .xlsx, .csv (please convert legacy .xls files to .xlsx)'));
     }
 });
 

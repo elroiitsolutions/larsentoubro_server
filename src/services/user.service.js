@@ -1,5 +1,5 @@
 import { User } from '../models/user.model.js';
-import { safeString, stripDangerousKeys } from '../utils/security.util.js';
+import { safeObjectId, safeString, stripDangerousKeys } from '../utils/security.util.js';
 
 /**
  * [SHARED] User Service
@@ -85,10 +85,79 @@ const enforcePagePermissions = (data, existingRole = 'User', existingAllowedPage
     }
 };
 
+const createUniqueConflictError = (message) => {
+    const err = new Error(message);
+    err.statusCode = 409;
+    return err;
+};
+
+const getPhoneLookupVariants = (rawPhone) => {
+    const trimmed = String(rawPhone || '').trim();
+    if (!trimmed) return [];
+    const variants = new Set([trimmed]);
+    const digits = trimmed.replace(/\D/g, '');
+    if (digits.length === 10) {
+        variants.add(digits);
+        variants.add(`+91${digits}`);
+        variants.add(`91${digits}`);
+    } else if (digits.length === 12 && digits.startsWith('91')) {
+        const last10 = digits.slice(-10);
+        variants.add(last10);
+        variants.add(`+91${last10}`);
+        variants.add(`91${last10}`);
+    }
+    return Array.from(variants);
+};
+
+const assertUniqueUserFields = async (payload = {}, excludeUserId = null) => {
+    const idExclusion = excludeUserId ? { _id: { $ne: excludeUserId } } : {};
+
+    if (payload.email) {
+        const cleanEmail = String(payload.email).trim().toLowerCase();
+        if (cleanEmail) {
+            const existingEmail = await User.findOne({ email: cleanEmail, ...idExclusion }).select('_id').lean();
+            if (existingEmail) {
+                throw createUniqueConflictError('This email address is already registered to another user.');
+            }
+        }
+    }
+
+    const rawPhone = payload.phonenumber !== undefined ? payload.phonenumber : payload.phone;
+    if (rawPhone !== undefined) {
+        const cleanPhone = String(rawPhone || '').trim();
+        if (cleanPhone) {
+            const variants = getPhoneLookupVariants(cleanPhone);
+            const existingPhone = await User.findOne({
+                phonenumber: { $in: variants },
+                ...idExclusion
+            }).select('_id').lean();
+            if (existingPhone) {
+                throw createUniqueConflictError('This phone number is already registered to another user.');
+            }
+        }
+    }
+
+    if (payload.user_id) {
+        const cleanUserId = String(payload.user_id).trim();
+        if (cleanUserId) {
+            const existingId = await User.findOne({ user_id: cleanUserId, ...idExclusion }).select('_id').lean();
+            if (existingId) {
+                throw createUniqueConflictError('This User ID is already assigned to another user.');
+            }
+        }
+    }
+};
+
 const createUser = async (userData) => {
     const safeData = stripDangerousKeys(userData, ['documents']);
+    if (safeData.email) safeData.email = String(safeData.email).trim().toLowerCase();
+    if (safeData.phonenumber !== undefined) safeData.phonenumber = String(safeData.phonenumber || '').trim();
+    if (safeData.user_id !== undefined) safeData.user_id = String(safeData.user_id || '').trim();
+
     enforcePagePermissions(safeData, safeData.role || 'User');
-    if (!safeData.user_id || !String(safeData.user_id).trim()) {
+    await assertUniqueUserFields(safeData);
+
+    if (!safeData.user_id) {
         let generatedId = 'EMP-' + Math.floor(10000 + Math.random() * 90000);
         while (await User.findOne({ user_id: generatedId })) {
             generatedId = 'EMP-' + Math.floor(10000 + Math.random() * 90000);
@@ -124,9 +193,14 @@ const createSubuser = async (subuserData, actor) => {
     }
 
     const data = stripDangerousKeys(subuserData, ['documents', 'role', 'parentUser', 'canCreateUser']);
+    if (data.email) data.email = String(data.email).trim().toLowerCase();
+    if (data.phonenumber !== undefined) data.phonenumber = String(data.phonenumber || '').trim();
+    if (data.user_id !== undefined) data.user_id = String(data.user_id || '').trim();
     data.role = 'Subuser';
     data.parentUser = parentUser._id;
     data.canCreateUser = false; // Subusers can never create users
+
+    await assertUniqueUserFields(data);
 
     // Enforce hierarchy: subuser permissions must be a subset of parent permissions
     if (parentUser.role !== 'Admin') {
@@ -223,7 +297,9 @@ const getSubusers = async (actor) => {
 };
 
 const getUserById = async (id, actor = null) => {
-    const user = await User.findById(id)
+    const validId = safeObjectId(id);
+    if (!validId) return null;
+    const user = await User.findById(validId)
         .populate('projects', 'name code location')
         .populate('stores', 'name code siteName')
         .populate('parentUser', 'name email user_id')
@@ -252,11 +328,17 @@ const getUserByEmail = async (email) => {
 };
 
 const updateUser = async (id, updateData, actor = null) => {
-    const data = stripDangerousKeys(updateData, ['documents']);
+    const validId = safeObjectId(id);
+    if (!validId) return null;
+    const extraDisallowed = ['documents'];
+    if (actor && actor.role !== 'Admin') {
+        extraDisallowed.push('parentUser');
+    }
+    const data = stripDangerousKeys(updateData, extraDisallowed);
     if (data.password && data.password.trim() === '') {
         delete data.password;
     }
-    const user = await User.findById(id);
+    const user = await User.findById(validId);
     if (!user) return null;
 
     // Immediately invalidate active JWTs if the account is deactivated or password is changed
@@ -302,6 +384,12 @@ const updateUser = async (id, updateData, actor = null) => {
     } else if (actor && actor.role !== 'Admin') {
         throw new Error('Access denied. Only Admins can modify internal users.');
     }
+
+    if (data.email) data.email = String(data.email).trim().toLowerCase();
+    if (data.phonenumber !== undefined) data.phonenumber = String(data.phonenumber || '').trim();
+    if (data.user_id !== undefined) data.user_id = String(data.user_id || '').trim();
+
+    await assertUniqueUserFields(data, user._id);
 
     enforcePagePermissions(data, user.role, user.allowedPages);
     if (user.role !== 'Admin' && user.role !== 'Subuser' && data.allowedPages) {
@@ -363,7 +451,9 @@ const updateUser = async (id, updateData, actor = null) => {
 };
 
 const deleteUser = async (id, actor = null) => {
-    const user = await User.findById(id);
+    const validId = safeObjectId(id);
+    if (!validId) return null;
+    const user = await User.findById(validId);
     if (!user) return null;
 
     if (actor && actor.role !== 'Admin') {
@@ -376,9 +466,9 @@ const deleteUser = async (id, actor = null) => {
     }
 
     // If deleting a parent user, cascade delete child subusers
-    await User.deleteMany({ parentUser: id });
+    await User.deleteMany({ parentUser: validId });
 
-    return await User.findByIdAndDelete(id);
+    return await User.findByIdAndDelete(validId);
 };
 
 const addDocument = async (userId, docData, actor = null) => {

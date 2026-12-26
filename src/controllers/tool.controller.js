@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 import { toolService } from '../services/tool.service.js';
 import { getVendorAssignedScope } from '../utils/vendorScope.js';
-import { extractIdStrings } from '../utils/security.util.js';
+import { escapeRegex, extractIdStrings } from '../utils/security.util.js';
 import { Tool } from '../models/tool.model.js';
 import { startDeleteJob, addDeleteJobListener, removeDeleteJobListener, getDeleteJob } from '../services/deleteWorker.service.js';
 
@@ -37,15 +37,22 @@ export const lookupToolValidity = async (req, res, next) => {
         } else if (rawCode.includes('/')) {
             cleanedCode = rawCode.split('/').pop()?.split('?')[0] || rawCode;
         }
-        cleanedCode = decodeURIComponent(cleanedCode).trim();
+        try {
+            cleanedCode = decodeURIComponent(cleanedCode).trim();
+        } catch {
+            return res.status(400).json({ success: false, message: 'Invalid encoded tool identifier.' });
+        }
 
-        const escapedCode = cleanedCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        const escapedCode = escapeRegex(cleanedCode);
+        if (!escapedCode) {
+            return res.status(400).json({ success: false, message: 'Invalid tool identifier.' });
+        }
         const searchConditions = [
             { toolId: { $regex: `^${escapedCode}$`, $options: 'i' } },
             { toolCode: { $regex: `^${escapedCode}$`, $options: 'i' } },
             { toolId: { $regex: `${escapedCode}$`, $options: 'i' } },
             { toolCode: { $regex: `${escapedCode}$`, $options: 'i' } },
-            { qrLink: { $regex: escapedCode, $options: 'i' } }
+            { qrLink: { $regex: `/vt/${escapedCode}(\\?.*)?$`, $options: 'i' } }
         ];
 
         const numVal = parseInt(cleanedCode, 10);
@@ -107,6 +114,8 @@ export const lookupToolValidity = async (req, res, next) => {
         const storeVal = tool.currentSite?.name || tool.currentSite?.siteName || tool.currentSite?.code || 'N/A';
 
         // Return Sanitized Tool Details ONLY (Prevent exposure of sensitive internal fields)
+        const partMeta = await toolService.getCompatiblePartMatches(tool, null);
+
         return res.status(200).json({
             success: true,
             data: {
@@ -118,7 +127,11 @@ export const lookupToolValidity = async (req, res, next) => {
                 validityStatus: validityInfo.validityStatus,
                 validityLabel: validityInfo.validityLabel,
                 isValid: validityInfo.isValid,
-                status: tool.status || 'Available'
+                status: tool.status || 'Available',
+                partType: partMeta.partType,
+                partDisplay: partMeta.partDisplay,
+                assemblyFamily: partMeta.assemblyFamily,
+                compatibleCount: partMeta.compatibleCount
             }
         });
     } catch (error) {
@@ -590,7 +603,12 @@ export const bulkPermanentDeleteTools = async (req, res, next) => {
  */
 export const getToolById = async (req, res, next) => {
     try {
-        const toolId = decodeURIComponent(req.params.toolId);
+        let toolId;
+        try {
+            toolId = decodeURIComponent(req.params.toolId);
+        } catch {
+            return res.status(400).json({ success: false, message: 'Invalid encoded tool ID.' });
+        }
 
         const storeId = req.query.storeId || req.params.storeId;
         const projectId = req.query.projectId;
@@ -633,7 +651,19 @@ export const getToolById = async (req, res, next) => {
             }
         }
 
-        res.status(200).json({ success: true, data: result });
+        const partMeta = await toolService.getCompatiblePartMatches(result, req.user);
+
+        res.status(200).json({
+            success: true,
+            data: {
+                ...result,
+                partType: partMeta.partType,
+                partDisplay: partMeta.partDisplay,
+                assemblyFamily: partMeta.assemblyFamily,
+                compatibleCount: partMeta.compatibleCount,
+                compatibleTools: partMeta.compatibleTools
+            }
+        });
     } catch (error) {
         next(error);
     }
@@ -645,10 +675,17 @@ export const getToolById = async (req, res, next) => {
 export const getToolFilterOptions = async (req, res, next) => {
     try {
         const storeId = req.params.storeId || req.query.storeId || 'all';
-        if (!verifyStoreAccess(req, storeId)) {
+        const scopeParams = {};
+        if (req.user && req.user.role === 'Vendor') {
+            const scope = await getVendorAssignedScope(req.user);
+            if (storeId !== 'all' && !scope.assignedStoreIds.includes(storeId.toString())) {
+                return res.status(403).json({ success: false, message: 'Access denied. You do not have Delivery Challan assignments for this store.' });
+            }
+            scopeParams.assignedToolIds = scope.assignedToolObjectIds;
+        } else if (!verifyStoreAccess(req, storeId)) {
             return res.status(403).json({ success: false, message: 'Access denied. You are not assigned to this store.' });
         }
-        const options = await toolService.getToolFilterOptions(storeId);
+        const options = await toolService.getToolFilterOptions(storeId, req.user, scopeParams);
         res.status(200).json({ success: true, data: options });
     } catch (error) {
         next(error);

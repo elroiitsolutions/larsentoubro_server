@@ -1,4 +1,4 @@
-import * as XLSX from 'xlsx';
+import ExcelJS from 'exceljs';
 
 const KNOWN_FIELD_ALIASES = {
     description: ['description', 'tool_name', 'tool name', 'name', 'item_description'],
@@ -168,8 +168,10 @@ export const getColumnValue = (row, columnDef) => {
 /**
  * Generates the complete Sample Excel (.xlsx) workbook Buffer dynamically from form fields.
  */
-export const generateDynamicSampleExcelWorkbook = (formFields = []) => {
-    const workbook = XLSX.utils.book_new();
+export const generateDynamicSampleExcelWorkbook = async (formFields = []) => {
+    const workbook = new ExcelJS.Workbook();
+    workbook.creator = 'L&T Tool Tracking System';
+    workbook.created = new Date();
     const dynamicColumns = buildDynamicImportColumns(formFields);
 
     // 1. Build Primary Sheet: "Tools Import Template"
@@ -180,19 +182,16 @@ export const generateDynamicSampleExcelWorkbook = (formFields = []) => {
     const sampleRow2 = dynamicColumns.map(col => col.exampleValues[1] || '');
     const sampleRow3 = dynamicColumns.map(col => col.exampleValues[2] || '');
 
-    const templateAOA = [
-        headers,
-        formatNotes,
-        sampleRow1,
-        sampleRow2,
-        sampleRow3
-    ];
-
-    const templateSheet = XLSX.utils.aoa_to_sheet(templateAOA);
+    const templateSheet = workbook.addWorksheet('Tools Import Template');
+    templateSheet.addRow(headers);
+    templateSheet.addRow(formatNotes);
+    templateSheet.addRow(sampleRow1);
+    templateSheet.addRow(sampleRow2);
+    templateSheet.addRow(sampleRow3);
 
     // Auto-fit column widths for readability
-    templateSheet['!cols'] = dynamicColumns.map(col => ({
-        wch: Math.max(
+    templateSheet.columns = dynamicColumns.map(col => ({
+        width: Math.max(
             col.header.length + 4,
             col.formatNote.length + 2,
             ...col.exampleValues.map(v => String(v).length + 2),
@@ -200,32 +199,29 @@ export const generateDynamicSampleExcelWorkbook = (formFields = []) => {
         )
     }));
 
-    XLSX.utils.book_append_sheet(workbook, templateSheet, 'Tools Import Template');
-
     // 2. Build Secondary Sheet: "Field Format Guide"
+    const guideSheet = workbook.addWorksheet('Field Format Guide');
     const guideHeaders = ['Column Name', 'Field Key', 'Requirement', 'Format / Rule', 'Description'];
-    const guideRows = dynamicColumns.map(col => [
-        col.header,
-        col.name,
-        col.required ? 'REQUIRED' : 'OPTIONAL',
-        col.formatNote.replace(/^\[(REQUIRED|OPTIONAL)\]\s*/i, ''),
-        col.description
-    ]);
+    guideSheet.addRow(guideHeaders);
+    dynamicColumns.forEach(col => {
+        guideSheet.addRow([
+            col.header,
+            col.name,
+            col.required ? 'REQUIRED' : 'OPTIONAL',
+            col.formatNote.replace(/^\[(REQUIRED|OPTIONAL)\]\s*/i, ''),
+            col.description
+        ]);
+    });
 
-    const guideAOA = [guideHeaders, ...guideRows];
-    const guideSheet = XLSX.utils.aoa_to_sheet(guideAOA);
-
-    guideSheet['!cols'] = [
-        { wch: 22 }, // Column Name
-        { wch: 18 }, // Field Key
-        { wch: 14 }, // Requirement
-        { wch: 45 }, // Format / Rule
-        { wch: 60 }  // Description
+    guideSheet.columns = [
+        { width: 22 }, // Column Name
+        { width: 18 }, // Field Key
+        { width: 14 }, // Requirement
+        { width: 45 }, // Format / Rule
+        { width: 60 }  // Description
     ];
 
-    XLSX.utils.book_append_sheet(workbook, guideSheet, 'Field Format Guide');
-
-    const buffer = XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
-    return buffer;
+    const buffer = await workbook.xlsx.writeBuffer();
+    return Buffer.from(buffer);
 };
 

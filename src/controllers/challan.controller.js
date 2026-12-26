@@ -167,7 +167,17 @@ export const updateDeliveryChallan = async (req, res, next) => {
 export const logPdfDownload = async (req, res, next) => {
     try {
         const { referenceNumber, details } = req.body;
-        await challanService.logPdfDownload(referenceNumber, req.user || {}, details);
+        if (!referenceNumber || typeof referenceNumber !== 'string' || !referenceNumber.trim()) {
+            return res.status(400).json({ success: false, message: 'Valid challan reference number is required' });
+        }
+        const challan = await challanService.getChallanByNumber(referenceNumber);
+        if (!challan) {
+            return res.status(404).json({ success: false, message: 'Challan not found' });
+        }
+        if (!canAccessChallan(challan, req.user)) {
+            return res.status(403).json({ success: false, message: 'Access denied. You do not have access to this challan.' });
+        }
+        await challanService.logPdfDownload(challan.challanNumber, req.user || {}, details);
         res.status(200).json({ success: true, message: 'PDF download logged' });
     } catch (error) {
         next(error);

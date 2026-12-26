@@ -49,6 +49,24 @@ const extractRequestToken = (req) => {
     return cookies[AUTH_COOKIE_NAME] || null;
 };
 
+const isUnsafeCookieOnlyRequest = (req) => {
+    const method = (req.method || 'GET').toUpperCase();
+    if (method === 'GET' || method === 'HEAD' || method === 'OPTIONS') {
+        return false;
+    }
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+        return false;
+    }
+    const cookies = parseCookies(req.headers.cookie || '');
+    if (!cookies[AUTH_COOKIE_NAME]) {
+        return false;
+    }
+    // Cookie-authenticated mutating requests must prove non-simple CORS/custom header origin
+    const requestedWith = String(req.headers['x-requested-with'] || '').trim();
+    return requestedWith.length === 0;
+};
+
 const enforceSubuserHierarchy = async (user) => {
     if (!user || user.role !== 'Subuser' || !user.parentUser) {
         return user;
@@ -98,7 +116,12 @@ const enforceSubuserHierarchy = async (user) => {
         }
         user.canCreateUser = false;
     } catch (e) {
-        // Fallback safely
+        // Fail closed on subuser hierarchy lookup errors
+        user.allowedPages = [];
+        user.projects = [];
+        user.stores = [];
+        user.hasInspectionAccess = false;
+        user.canCreateUser = false;
     }
     return user;
 };
@@ -134,6 +157,13 @@ export const attachUser = async (req, res, next) => {
     try {
         if (mongoose.connection.readyState !== 1) {
             return next();
+        }
+
+        if (isUnsafeCookieOnlyRequest(req)) {
+            return res.status(403).json({
+                success: false,
+                message: 'CSRF protection: X-Requested-With or Bearer token is required for state-changing requests.'
+            });
         }
 
         const token = extractRequestToken(req);
@@ -212,6 +242,13 @@ export const authenticate = async (req, res, next) => {
                 }
             }
             return next();
+        }
+
+        if (isUnsafeCookieOnlyRequest(req)) {
+            return res.status(403).json({
+                success: false,
+                message: 'CSRF protection: X-Requested-With or Bearer token is required for state-changing requests.'
+            });
         }
 
         const token = extractRequestToken(req);

@@ -143,8 +143,8 @@ const validateProfileAgainstSchema = async (profileType, data) => {
     const slug = profileType === 'Subcontractor'
         ? 'subcontractor-form'
         : profileType === 'ScrapDealer'
-        ? 'scrap-dealer-form'
-        : 'supplier-form';
+            ? 'scrap-dealer-form'
+            : 'supplier-form';
 
     const formDef = await FormDefinition.findOne({ slug, isActive: true });
     if (!formDef || !Array.isArray(formDef.fields)) return;
@@ -322,9 +322,7 @@ export const updateProfile = async (id, data, user = null) => {
     if (user && user.role !== 'Admin') {
         const isSelfCreated = existing.createdBy && (
             (existing.createdBy._id && existing.createdBy._id.toString() === user._id?.toString()) ||
-            (existing.createdBy.email && user.email && existing.createdBy.email.toLowerCase() === user.email.toLowerCase()) ||
-            (existing.createdBy.name && user.name && existing.createdBy.name.toLowerCase() === user.name.toLowerCase()) ||
-            (existing.createdBy.name && user.username && existing.createdBy.name.toLowerCase() === user.username.toLowerCase())
+            (!existing.createdBy._id && existing.createdBy.email && user.email && existing.createdBy.email.toLowerCase() === user.email.toLowerCase())
         );
         if (!isSelfCreated) {
             throw new Error('Unauthorized to modify this profile');
@@ -408,9 +406,7 @@ export const deleteProfile = async (id, user = null) => {
         }
         const isSelfCreated = existing.createdBy && (
             (existing.createdBy._id && existing.createdBy._id.toString() === user._id?.toString()) ||
-            (existing.createdBy.email && user.email && existing.createdBy.email.toLowerCase() === user.email.toLowerCase()) ||
-            (existing.createdBy.name && user.name && existing.createdBy.name.toLowerCase() === user.name.toLowerCase()) ||
-            (existing.createdBy.name && user.username && existing.createdBy.name.toLowerCase() === user.username.toLowerCase())
+            (!existing.createdBy._id && existing.createdBy.email && user.email && existing.createdBy.email.toLowerCase() === user.email.toLowerCase())
         );
         if (!isSelfCreated) {
             throw new Error('Unauthorized to delete this profile');

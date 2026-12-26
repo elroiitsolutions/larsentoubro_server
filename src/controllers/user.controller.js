@@ -528,6 +528,25 @@ const loginUser = async (req, res, next) => {
             return res.status(401).json({ success: false, message: 'Invalid email or password' });
         }
 
+        if (user.status === 'Inactive' || user.status === 'Suspended') {
+            await LoginLog.create({
+                user: user._id,
+                userName: user.name,
+                userEmail: user.email,
+                role: user.role || 'User',
+                parentUser: user.parentUser || null,
+                status: 'Failed',
+                rejectionReason: `Account ${user.status}`,
+                ipAddress: clientIp,
+                userAgent: userAgentHeader,
+                deviceInfo
+            });
+            return res.status(403).json({
+                success: false,
+                message: `Your account is ${user.status.toLowerCase()}. Please contact your administrator.`
+            });
+        }
+
         // If Admin, log in directly
         if (user.role === 'Admin') {
             const token = generateUserToken(user);
@@ -1068,7 +1087,6 @@ const uploadDocument = async (req, res, next) => {
             fileName: file.filename,
             originalName: file.originalname,
             fileUrl,
-            filePath: file.path,
             fileType: file.mimetype,
             fileSize: file.size,
             uploadedAt: new Date(),

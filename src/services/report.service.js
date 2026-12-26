@@ -42,12 +42,20 @@ const sanitizeWorkbookCells = (workbook) => {
  */
 const applyDateRange = (query, dateField, startDate, endDate) => {
     if (startDate || endDate) {
-        query[dateField] = {};
-        if (startDate) query[dateField].$gte = new Date(startDate);
+        const dateFilter = {};
+        if (startDate) {
+            const start = new Date(startDate);
+            if (!isNaN(start.getTime())) dateFilter.$gte = start;
+        }
         if (endDate) {
             const end = new Date(endDate);
-            end.setHours(23, 59, 59, 999);
-            query[dateField].$lte = end;
+            if (!isNaN(end.getTime())) {
+                end.setHours(23, 59, 59, 999);
+                dateFilter.$lte = end;
+            }
+        }
+        if (Object.keys(dateFilter).length > 0) {
+            query[dateField] = dateFilter;
         }
     }
 };
@@ -196,7 +204,7 @@ const getUserChallanScopeData = async (user) => {
 // ==========================================
 // 1. TOOLS & INVENTORY REGISTER REPORT
 // ==========================================
-export const getToolsReport = async (params = {}, user = null) => {
+export const getToolsReport = async (params = {}, user = null, options = {}) => {
     const {
         page = 1,
         limit = 50,
@@ -222,12 +230,13 @@ export const getToolsReport = async (params = {}, user = null) => {
     if (store && store !== 'All' && mongoose.Types.ObjectId.isValid(store)) {
         query.currentSite = new mongoose.Types.ObjectId(store);
     }
-    if (vendor && vendor !== 'All') {
+    const safeVendor = safeString(vendor, 'All');
+    if (safeVendor && safeVendor !== 'All') {
         pushAndCondition(query, {
             $or: [
-                { supplierCode: vendor },
-                { purchaserName: vendor },
-                { subcontractorName: vendor }
+                { supplierCode: safeVendor },
+                { purchaserName: safeVendor },
+                { subcontractorName: safeVendor }
             ]
         });
     }
@@ -242,8 +251,9 @@ export const getToolsReport = async (params = {}, user = null) => {
     applyDateRange(query, 'createdAt', startDate, endDate);
     applyUserScope(query, user, 'project', 'currentSite');
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeToolsSearch = escapeRegex(safeString(search, ''));
+    if (safeToolsSearch) {
+        const regex = new RegExp(safeToolsSearch, 'i');
         pushAndCondition(query, {
             $or: [
                 { toolId: regex },
@@ -264,7 +274,10 @@ export const getToolsReport = async (params = {}, user = null) => {
         sortObj = { serialNumber: sortDir, toolId: sortDir };
     }
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const maxLimit = options.allowExportLimit ? 10000 : 200;
+    const limitNum = Math.min(maxLimit, Math.max(1, parseInt(limit, 10) || 50));
+    const skip = (pageNum - 1) * limitNum;
 
     const [data, total, summaryAgg] = await Promise.all([
         Tool.find(query)
@@ -272,7 +285,7 @@ export const getToolsReport = async (params = {}, user = null) => {
             .populate('currentSite', 'name type location')
             .sort(sortObj)
             .skip(skip)
-            .limit(Number(limit))
+            .limit(limitNum)
             .lean(),
         Tool.countDocuments(query),
         Tool.aggregate([
@@ -360,7 +373,7 @@ export const getToolsReport = async (params = {}, user = null) => {
 // ==========================================
 // 2. CHALLANS & MATERIAL TRANSFER REPORT
 // ==========================================
-export const getChallansReport = async (params = {}, user = null) => {
+export const getChallansReport = async (params = {}, user = null, options = {}) => {
     const {
         page = 1,
         limit = 50,
@@ -504,7 +517,8 @@ export const getChallansReport = async (params = {}, user = null) => {
     const sortObj = { [validSort]: sortDir };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 50);
+    const maxLimit = options.allowExportLimit ? 10000 : 200;
+    const limitNum = Math.min(maxLimit, Math.max(1, parseInt(limit, 10) || 50));
     const skip = (pageNum - 1) * limitNum;
 
     const [rawChallans, total, summaryAgg] = await Promise.all([
@@ -592,7 +606,7 @@ export const getChallansReport = async (params = {}, user = null) => {
 // ==========================================
 // 3. LOSS & MISSING TOOLS AUDIT REPORT
 // ==========================================
-export const getMissingToolsReport = async (params = {}, user = null) => {
+export const getMissingToolsReport = async (params = {}, user = null, options = {}) => {
     const {
         page = 1,
         limit = 50,
@@ -656,8 +670,9 @@ export const getMissingToolsReport = async (params = {}, user = null) => {
         pushAndCondition(query, missingOr.length > 0 ? { $or: missingOr } : { _id: null });
     }
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeMissingSearch = escapeRegex(safeString(search, ''));
+    if (safeMissingSearch) {
+        const regex = new RegExp(safeMissingSearch, 'i');
         pushAndCondition(query, {
             $or: [
                 { toolIdStr: regex },
@@ -677,7 +692,8 @@ export const getMissingToolsReport = async (params = {}, user = null) => {
     const sortObj = { [validSort]: sortDir };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 50);
+    const maxLimit = options.allowExportLimit ? 10000 : 200;
+    const limitNum = Math.min(maxLimit, Math.max(1, parseInt(limit, 10) || 50));
     const skip = (pageNum - 1) * limitNum;
 
     const [data, total, summaryAgg] = await Promise.all([
@@ -722,7 +738,7 @@ export const getMissingToolsReport = async (params = {}, user = null) => {
 // ==========================================
 // 4. STATUTORY INSPECTION & COMPLIANCE REPORT
 // ==========================================
-export const getInspectionsReport = async (params = {}, user = null) => {
+export const getInspectionsReport = async (params = {}, user = null, options = {}) => {
     const {
         page = 1,
         limit = 50,
@@ -776,8 +792,9 @@ export const getInspectionsReport = async (params = {}, user = null) => {
     applyDateRange(query, 'lastInspectionDate', startDate, endDate);
     applyUserScope(query, user, 'project', 'currentSite');
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeInspSearch = escapeRegex(safeString(search, ''));
+    if (safeInspSearch) {
+        const regex = new RegExp(safeInspSearch, 'i');
         pushAndCondition(query, {
             $or: [
                 { toolId: regex },
@@ -795,7 +812,8 @@ export const getInspectionsReport = async (params = {}, user = null) => {
     const sortObj = { [validSort]: sortDir };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 50);
+    const maxLimit = options.allowExportLimit ? 10000 : 200;
+    const limitNum = Math.min(maxLimit, Math.max(1, parseInt(limit, 10) || 50));
     const skip = (pageNum - 1) * limitNum;
 
     const [rawTools, total, summaryAgg] = await Promise.all([
@@ -898,7 +916,7 @@ export const getInspectionsReport = async (params = {}, user = null) => {
 // ==========================================
 // 5. SCRAP & ASSET DISPOSAL REPORT
 // ==========================================
-export const getScrapReport = async (params = {}, user = null) => {
+export const getScrapReport = async (params = {}, user = null, options = {}) => {
     const {
         page = 1,
         limit = 50,
@@ -945,8 +963,9 @@ export const getScrapReport = async (params = {}, user = null) => {
         pushAndCondition(query, scrapOwnerOr.length > 0 ? { $or: scrapOwnerOr } : { _id: null });
     }
 
-    if (search && search.trim()) {
-        const regex = new RegExp(search.trim(), 'i');
+    const safeScrapSearch = escapeRegex(safeString(search, ''));
+    if (safeScrapSearch) {
+        const regex = new RegExp(safeScrapSearch, 'i');
         pushAndCondition(query, {
             $or: [
                 { toolId: regex },
@@ -964,7 +983,8 @@ export const getScrapReport = async (params = {}, user = null) => {
     const sortObj = { [validSort]: sortDir };
 
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 50);
+    const maxLimit = options.allowExportLimit ? 10000 : 200;
+    const limitNum = Math.min(maxLimit, Math.max(1, parseInt(limit, 10) || 50));
     const skip = (pageNum - 1) * limitNum;
 
     const [data, total, summaryAgg] = await Promise.all([
@@ -1013,7 +1033,7 @@ export const getScrapReport = async (params = {}, user = null) => {
 // ==========================================
 // 6. SUBCONTRACTOR / VENDOR CUSTODY LEDGER REPORT
 // ==========================================
-export const getSubcontractorsReport = async (params = {}, user = null) => {
+export const getSubcontractorsReport = async (params = {}, user = null, options = {}) => {
     const {
         search = '',
         complianceFilter = 'All',
@@ -1198,7 +1218,8 @@ export const getSubcontractorsReport = async (params = {}, user = null) => {
 
     const total = records.length;
     const pageNum = Math.max(1, parseInt(page, 10) || 1);
-    const limitNum = Math.max(1, parseInt(limit, 10) || 50);
+    const maxLimit = options.allowExportLimit ? 10000 : 200;
+    const limitNum = Math.min(maxLimit, Math.max(1, parseInt(limit, 10) || 50));
     const paginatedData = records.slice((pageNum - 1) * limitNum, pageNum * limitNum);
 
     const summary = {
@@ -1266,8 +1287,8 @@ export const getLoginReport = async (params = {}) => {
     const sortOptions = {};
     sortOptions[validSort] = sortOrder === 'asc' ? 1 : -1;
 
-    const pageNum = parseInt(page, 10) || 1;
-    const limitNum = parseInt(limit, 10) || 50;
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
     const skip = (pageNum - 1) * limitNum;
 
     const [logs, total, successCount, failedCount, pendingCount, rejectedCount] = await Promise.all([
@@ -1338,7 +1359,7 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
     };
 
     if (reportType === 'challans') {
-        const res = await getChallansReport({ ...params, page: 1, limit: 10000 }, user);
+        const res = await getChallansReport({ ...params, page: 1, limit: 10000 }, user, { allowExportLimit: true });
         const sheet = workbook.addWorksheet('Challans Register');
 
         sheet.columns = [
@@ -1381,7 +1402,7 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
 
         applyExcelStyles(sheet);
     } else if (reportType === 'missing') {
-        const res = await getMissingToolsReport({ ...params, page: 1, limit: 10000 }, user);
+        const res = await getMissingToolsReport({ ...params, page: 1, limit: 10000 }, user, { allowExportLimit: true });
         const sheet = workbook.addWorksheet('Loss & Missing Audit');
 
         sheet.columns = [
@@ -1418,7 +1439,7 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
 
         applyExcelStyles(sheet);
     } else if (reportType === 'inspections') {
-        const res = await getInspectionsReport({ ...params, page: 1, limit: 10000 }, user);
+        const res = await getInspectionsReport({ ...params, page: 1, limit: 10000 }, user, { allowExportLimit: true });
         const sheet = workbook.addWorksheet('Inspection & Compliance');
 
         sheet.columns = [
@@ -1459,7 +1480,7 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
 
         applyExcelStyles(sheet);
     } else if (reportType === 'scrap') {
-        const res = await getScrapReport({ ...params, page: 1, limit: 10000 }, user);
+        const res = await getScrapReport({ ...params, page: 1, limit: 10000 }, user, { allowExportLimit: true });
         const sheet = workbook.addWorksheet('Scrap & Disposal Register');
 
         sheet.columns = [
@@ -1496,7 +1517,7 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
 
         applyExcelStyles(sheet);
     } else if (reportType === 'subcontractors') {
-        const res = await getSubcontractorsReport({ ...params, page: 1, limit: 10000 }, user);
+        const res = await getSubcontractorsReport({ ...params, page: 1, limit: 10000 }, user, { allowExportLimit: true });
         const sheet = workbook.addWorksheet('Subcontractor Custody Ledger');
 
         sheet.columns = [
@@ -1541,7 +1562,7 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
         return await generateLoginReportExportBuffer(format, params);
     } else {
         // Default: Tools Inventory Report
-        const res = await getToolsReport({ ...params, page: 1, limit: 10000 }, user);
+        const res = await getToolsReport({ ...params, page: 1, limit: 10000 }, user, { allowExportLimit: true });
         const sheet = workbook.addWorksheet('Tools Master Register');
 
         sheet.columns = [
@@ -1571,8 +1592,8 @@ export const generateReportExportBuffer = async (reportType = 'tools', format = 
                 status: r.isScrapped
                     ? 'Scrapped'
                     : (typeof r.status === 'string' && r.status.toLowerCase().includes('repair'))
-                    ? 'Under Repair'
-                    : (r.status || 'Available'),
+                        ? 'Under Repair'
+                        : (r.status || 'Available'),
                 subcontractorName: r.subcontractorName || '-',
                 capacity: r.safeWorkingLoad || r.capacity || '-',
                 makeYear: r.makeYear || '-',
@@ -1630,6 +1651,7 @@ export const generateLoginReportExportBuffer = async (format = 'excel', params =
         .populate('parentUser', 'name email user_id')
         .populate('approvedBy', 'name email')
         .sort(sortOptions)
+        .limit(10000)
         .lean();
 
     const workbook = new ExcelJS.Workbook();

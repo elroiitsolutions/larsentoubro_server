@@ -1691,12 +1691,14 @@ export const getChallans = async (params = {}) => {
     const validSort = safeSortField(sortBy, ['createdAt', 'challanDate', 'challanNumber', 'status', 'challanType', 'toolCount'], 'createdAt');
     const sort = { [validSort]: sortOrder === 'asc' ? 1 : -1 };
 
-    const skip = (Number(page) - 1) * Number(limit);
+    const pageNum = Math.max(1, parseInt(page, 10) || 1);
+    const limitNum = Math.min(200, Math.max(1, parseInt(limit, 10) || 20));
+    const skip = (pageNum - 1) * limitNum;
     const [data, total] = await Promise.all([
         Challan.find(query)
             .sort(sort)
             .skip(skip)
-            .limit(Number(limit))
+            .limit(limitNum)
             .lean(),
         Challan.countDocuments(query)
     ]);
@@ -1785,10 +1787,19 @@ export const getChallans = async (params = {}) => {
     return {
         data: normalizedData,
         total,
-        page: Number(page),
-        limit: Number(limit),
-        totalPages: Math.ceil(total / Number(limit))
+        page: pageNum,
+        limit: limitNum,
+        totalPages: Math.ceil(total / limitNum)
     };
+};
+
+/**
+ * Lookup Challan by challanNumber
+ */
+export const getChallanByNumber = async (challanNumber) => {
+    const cleanRef = String(challanNumber || '').trim();
+    if (!cleanRef) return null;
+    return await Challan.findOne({ challanNumber: cleanRef }).lean();
 };
 
 /**
@@ -1893,11 +1904,12 @@ export const logPdfDownload = async (referenceNumber, user = {}, details = 'Down
         email: user.email || 'system@landt.com',
         role: user.role || ''
     };
+    const safeDetails = String(details || 'Downloaded Challan PDF').slice(0, 200);
     return await ChallanAuditLog.create({
         user: createdBy,
         action: 'PDF Download',
-        referenceNumber,
-        details
+        referenceNumber: String(referenceNumber || '').trim().slice(0, 100),
+        details: safeDetails
     });
 };
 
