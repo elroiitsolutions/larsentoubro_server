@@ -815,7 +815,8 @@ export const extendToolLife = async (toolId, payload = {}, user = null) => {
         }
     }
 
-    const extensionNum = parseInt(extensionYears, 10) || 1;
+    const parsedExt = parseInt(extensionYears, 10);
+    const extensionNum = Number.isFinite(parsedExt) ? Math.min(5, Math.max(1, parsedExt)) : 1;
     const currentDate = new Date();
     const nextDueDate = new Date(currentDate.getTime() + extensionNum * 365.25 * 24 * 60 * 60 * 1000);
 

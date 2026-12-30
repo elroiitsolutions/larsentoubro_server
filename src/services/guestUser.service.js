@@ -2,7 +2,7 @@ import mongoose from 'mongoose';
 import { GuestUser } from '../models/guestUser.model.js';
 import { AuditLog } from '../models/auditLog.model.js';
 import { normalizeIndianPhoneNumber } from './sms.service.js';
-import { escapeRegex, safeString, stripDangerousKeys } from '../utils/security.util.js';
+import { escapeRegex, safeObjectId, safeString, stripDangerousKeys } from '../utils/security.util.js';
 
 const assertGuestCreatorOrAdmin = (guestUser, actor) => {
     if (!actor || actor.role === 'Admin') return;
@@ -89,14 +89,21 @@ export const createGuestUser = async (data, actor) => {
     }
 
     // Check if guest user already exists
+    const cleanInput = stripDangerousKeys(data, [
+        '_id', 'id', 'tokenVersion', 'createdBy', 'extensionHistory', 'status',
+        'expiresAt', 'initialDurationDays', 'totalDurationDays', 'notificationStatus',
+        'notificationSentAt', 'rejectionReason', 'lastLoginAt'
+    ]);
     const standardKeys = new Set([
         'name', 'phone', 'formattedPhone', 'email', 'organization', 'purpose',
         'status', 'expiresAt', 'initialDurationDays', 'totalDurationDays',
         'customFields', 'startDate', 'notificationStatus', 'notificationSentAt',
         'rejectionReason', 'lastLoginAt', 'createdBy', 'extensionHistory', '_id', 'id'
     ]);
-    const mergedCustomFields = { ...(data.customFields || {}) };
-    for (const [k, v] of Object.entries(data)) {
+    const mergedCustomFields = stripDangerousKeys(
+        cleanInput.customFields && typeof cleanInput.customFields === 'object' ? cleanInput.customFields : {}
+    );
+    for (const [k, v] of Object.entries(cleanInput)) {
         if (!standardKeys.has(k) && v !== undefined) {
             mergedCustomFields[k] = v;
         }
@@ -254,7 +261,13 @@ export const getGuestUsers = async (query = {}, actor) => {
  * Get guest user by ID.
  */
 export const getGuestUserById = async (id, actor = null) => {
-    const user = await GuestUser.findById(id).lean();
+    const validId = safeObjectId(id);
+    if (!validId) {
+        const error = new Error('Invalid guest user ID.');
+        error.status = 400;
+        throw error;
+    }
+    const user = await GuestUser.findById(validId).lean();
     if (!user) {
         const error = new Error('Guest user not found.');
         error.status = 404;
@@ -275,8 +288,14 @@ export const getGuestUserById = async (id, actor = null) => {
  * Updates guest user details.
  */
 export const updateGuestUser = async (id, data, actor) => {
+    const validId = safeObjectId(id);
+    if (!validId) {
+        const error = new Error('Invalid guest user ID.');
+        error.status = 400;
+        throw error;
+    }
     const cleanData = stripDangerousKeys(data, ['_id', 'id', 'tokenVersion', 'createdBy', 'extensionHistory']);
-    const guestUser = await GuestUser.findById(id);
+    const guestUser = await GuestUser.findById(validId);
     if (!guestUser) {
         const error = new Error('Guest user not found.');
         error.status = 404;
@@ -365,7 +384,13 @@ export const updateGuestUser = async (id, data, actor) => {
  * Durations: 15 days, 45 days, 1 month (30d), 3 months (90d), 6 months (180d).
  */
 export const extendGuestUserAccess = async (id, durationKey, actor, customDate) => {
-    const guestUser = await GuestUser.findById(id);
+    const validId = safeObjectId(id);
+    if (!validId) {
+        const error = new Error('Invalid guest user ID.');
+        error.status = 400;
+        throw error;
+    }
+    const guestUser = await GuestUser.findById(validId);
     if (!guestUser) {
         const error = new Error('Guest user not found.');
         error.status = 404;
@@ -445,7 +470,13 @@ export const extendGuestUserAccess = async (id, durationKey, actor, customDate) 
  * Rejects extension request and marks guest account expired.
  */
 export const rejectGuestUserExtension = async (id, reason = '', actor, immediate = false) => {
-    const guestUser = await GuestUser.findById(id);
+    const validId = safeObjectId(id);
+    if (!validId) {
+        const error = new Error('Invalid guest user ID.');
+        error.status = 400;
+        throw error;
+    }
+    const guestUser = await GuestUser.findById(validId);
     if (!guestUser) {
         const error = new Error('Guest user not found.');
         error.status = 404;
@@ -520,7 +551,13 @@ export const getExpiringGuestNotifications = async (actor) => {
  * Delete a guest user permanently.
  */
 export const deleteGuestUser = async (id, actor) => {
-    const guestUser = await GuestUser.findById(id);
+    const validId = safeObjectId(id);
+    if (!validId) {
+        const error = new Error('Invalid guest user ID.');
+        error.status = 400;
+        throw error;
+    }
+    const guestUser = await GuestUser.findById(validId);
     if (!guestUser) {
         const error = new Error('Guest user not found.');
         error.status = 404;
@@ -530,7 +567,7 @@ export const deleteGuestUser = async (id, actor) => {
     // Role check: non-admin can only delete guest users they created
     assertGuestCreatorOrAdmin(guestUser, actor);
 
-    await GuestUser.findByIdAndDelete(id);
+    await GuestUser.findByIdAndDelete(validId);
     return { success: true, message: 'Guest user deleted successfully.' };
 };
 

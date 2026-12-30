@@ -34,7 +34,11 @@ async function addAdmin() {
             '/settings'
         ];
 
-        const defaultPassword = 'Admin@123';
+        const defaultPassword = process.env.SEED_ADMIN_PASSWORD;
+        if (!defaultPassword) {
+            console.error('[Script] SEED_ADMIN_PASSWORD environment variable is required.');
+            process.exit(1);
+        }
 
         if (existing) {
             existing.role = 'Admin';
@@ -52,7 +56,7 @@ async function addAdmin() {
             console.log(`Email:    ${existing.email}`);
             console.log(`Role:     ${existing.role}`);
             console.log(`User ID:  ${existing.user_id}`);
-            console.log(`Password: ${defaultPassword}`);
+            console.log(`Password: [SET FROM SEED_ADMIN_PASSWORD]`);
             console.log(`========================================\n`);
         } else {
             // Find unique user_id
@@ -84,7 +88,7 @@ async function addAdmin() {
             console.log(`Email:    ${newUser.email}`);
             console.log(`Role:     ${newUser.role}`);
             console.log(`User ID:  ${newUser.user_id}`);
-            console.log(`Password: ${defaultPassword}`);
+            console.log(`Password: [SET FROM SEED_ADMIN_PASSWORD]`);
             console.log(`========================================\n`);
         }
 

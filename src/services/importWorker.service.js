@@ -3,6 +3,7 @@ import { ImportJob } from '../models/importJob.model.js';
 import { User } from '../models/user.model.js';
 import ToolIdGenerator from '../utils/tool-id.js';
 import { computeToolExpiryDate } from './tool.service.js';
+import { classifyToolPart } from '../utils/toolPart.util.js';
 
 /**
  * [SHARED] & [WEB] Bulk Import Background Worker Service
@@ -158,6 +159,10 @@ export const processImportJob = async (jobId, targetStore) => {
                 toolData.serialNumber = currentSerial;
                 toolData.toolId = ToolIdGenerator.generateToolId(toolData, currentSerial);
                 toolData.qrLink = ToolIdGenerator.generateQrLink(toolData.toolId);
+
+                const partInfo = classifyToolPart(toolData.description);
+                toolData.partType = partInfo.partType;
+                toolData.assemblyFamily = partInfo.assemblyFamily;
 
                 return toolData;
             });

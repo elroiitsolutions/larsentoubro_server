@@ -1,4 +1,5 @@
-import * as xlsx from 'xlsx';
+import ExcelJS from 'exceljs';
+import { Readable } from 'stream';
 import { Tool } from '../models/tool.model.js';
 import { Store } from '../models/store.model.js';
 import { ImportJob } from '../models/importJob.model.js';
@@ -42,11 +43,97 @@ const canUserAccessImportJob = (user, job, routeStoreId = null) => {
 /**
  * [SHARED] downloadStoreToolsSample - Generate and download dynamic Excel template for bulk tool import
  */
+const MAX_IMPORT_ROWS = 25000;
+const DANGEROUS_HEADER_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+const extractExcelCellValue = (val) => {
+    if (val === undefined || val === null) return '';
+    if (val instanceof Date) return val;
+    if (typeof val === 'object') {
+        if ('result' in val && val.result !== undefined) {
+            return extractExcelCellValue(val.result);
+        }
+        if (Array.isArray(val.richText)) {
+            return val.richText.map(part => part?.text || '').join('');
+        }
+        if ('text' in val && val.text !== undefined) {
+            return String(val.text);
+        }
+        if ('hyperlink' in val && val.hyperlink !== undefined) {
+            return String(val.text || val.hyperlink);
+        }
+        return '';
+    }
+    return val;
+};
+
+const parseSpreadsheetBufferRows = async (buffer, originalname = '') => {
+    const ext = String(originalname || '').toLowerCase();
+    // Detect legacy binary OLE2 .xls header (D0 CF 11 E0)
+    const isOle2Binary = buffer && buffer.length >= 4 &&
+        buffer[0] === 0xD0 && buffer[1] === 0xCF && buffer[2] === 0x11 && buffer[3] === 0xE0;
+    if (ext.endsWith('.xls') || isOle2Binary) {
+        const err = new Error('Legacy binary .xls files are not supported. Please save the spreadsheet as .xlsx or .csv and re-upload.');
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const workbook = new ExcelJS.Workbook();
+    if (ext.endsWith('.csv')) {
+        await workbook.csv.read(Readable.from(buffer));
+    } else {
+        await workbook.xlsx.load(buffer);
+    }
+
+    const sheet = workbook.worksheets[0];
+    if (!sheet) {
+        return [];
+    }
+
+    if (sheet.rowCount - 1 > MAX_IMPORT_ROWS) {
+        const err = new Error(`Import exceeds maximum allowed limit of ${MAX_IMPORT_ROWS} rows per file.`);
+        err.statusCode = 400;
+        throw err;
+    }
+
+    const headerRow = sheet.getRow(1);
+    const headersByCol = new Map();
+    headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+        const headerText = String(extractExcelCellValue(cell.value) || '').trim();
+        if (headerText && !DANGEROUS_HEADER_KEYS.has(headerText)) {
+            headersByCol.set(colNumber, headerText);
+        }
+    });
+
+    if (headersByCol.size === 0) {
+        return [];
+    }
+
+    const rows = [];
+    for (let rowIndex = 2; rowIndex <= sheet.rowCount; rowIndex++) {
+        const excelRow = sheet.getRow(rowIndex);
+        if (!excelRow || !excelRow.hasValues) continue;
+        const rowObj = {};
+        let hasAnyValue = false;
+        headersByCol.forEach((headerName, colNumber) => {
+            const rawVal = extractExcelCellValue(excelRow.getCell(colNumber).value);
+            if (rawVal !== '' && rawVal !== null && rawVal !== undefined) {
+                hasAnyValue = true;
+                rowObj[headerName] = rawVal;
+            }
+        });
+        if (hasAnyValue) {
+            rows.push(rowObj);
+        }
+    }
+    return rows;
+};
+
 const downloadStoreToolsSample = async (req, res, next) => {
     try {
         const form = await FormDefinition.findOne({ slug: 'tool-form', isActive: true });
         const formFields = form ? form.fields : [];
-        const buffer = generateDynamicSampleExcelWorkbook(formFields);
+        const buffer = await generateDynamicSampleExcelWorkbook(formFields);
         res.setHeader('Content-Disposition', 'attachment; filename="tools_import_sample.xlsx"');
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.send(buffer);
@@ -123,10 +210,7 @@ const previewStoreToolsImport = async (req, res, next) => {
             return res.status(400).json({ success: false, message: 'No file uploaded' });
         }
 
-        const workbook = xlsx.read(req.file.buffer, { type: 'buffer', cellDates: true, cellNF: false, cellText: false });
-        const sheetName = workbook.SheetNames[0];
-        const sheet = workbook.Sheets[sheetName];
-        const rows = xlsx.utils.sheet_to_json(sheet, { raw: false, dateNF: 'mm/dd/yyyy' });
+        const rows = await parseSpreadsheetBufferRows(req.file.buffer, req.file.originalname);
 
         const form = await FormDefinition.findOne({ slug: 'tool-form', isActive: true });
         const formFields = form ? form.fields : [];
@@ -354,17 +438,26 @@ const commitStoreToolsImport = async (req, res, next) => {
             return res.status(404).json({ success: false, message: 'Target store not found.' });
         }
 
-        const job = await ImportJob.findById(jobId);
-        if (!job) {
+        const existingJob = await ImportJob.findById(jobId);
+        if (!existingJob) {
             return res.status(404).json({ success: false, message: 'Import job not found.' });
         }
-        if (!canUserAccessImportJob(req.user, job, storeId)) {
+        if (!canUserAccessImportJob(req.user, existingJob, storeId)) {
             return res.status(403).json({ success: false, message: 'Access denied to this import job.' });
         }
 
-        // Mark as processing
-        job.status = 'processing';
-        await job.save();
+        // Atomically transition from preview_ready -> processing to prevent double-commit races
+        const job = await ImportJob.findOneAndUpdate(
+            { _id: jobId, store: storeId, status: 'preview_ready' },
+            { $set: { status: 'processing' } },
+            { new: true }
+        );
+        if (!job) {
+            return res.status(409).json({
+                success: false,
+                message: `Import job cannot be started because its current status is '${existingJob.status}'.`
+            });
+        }
 
         // Respond immediately — the client will track progress via SSE
         res.status(202).json({

@@ -60,9 +60,9 @@ class RealtimeService extends EventEmitter {
             data: { onlineUsers: this.getOnlineUserIds() }
         };
         const dataStr = `data: ${JSON.stringify(payload)}\n\n`;
-        // Only broadcast online user presence to authenticated clients
-        this.sseClients.forEach(({ res, userId }) => {
-            if (!userId) return;
+        // Only broadcast online user presence to authenticated Admin clients
+        this.sseClients.forEach(({ res, userId, role }) => {
+            if (!userId || role !== 'Admin') return;
             try {
                 res.write(dataStr);
             } catch (e) {

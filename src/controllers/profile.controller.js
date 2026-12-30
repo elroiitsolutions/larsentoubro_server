@@ -171,9 +171,7 @@ const isProfileCreatorOrAdmin = (profile, user) => {
     const c = profile?.createdBy;
     if (!c) return false;
     if (c._id && user._id && String(c._id) === String(user._id)) return true;
-    if (c.email && user.email && c.email.toLowerCase() === user.email.toLowerCase()) return true;
-    if (c.name && user.name && c.name.toLowerCase() === user.name.toLowerCase()) return true;
-    if (c.name && user.username && c.name.toLowerCase() === user.username.toLowerCase()) return true;
+    if (!c._id && c.email && user.email && c.email.toLowerCase() === user.email.toLowerCase()) return true;
     return false;
 };
 
@@ -220,7 +218,6 @@ export const uploadDocument = async (req, res, next) => {
             fileName: file.filename,
             originalName: file.originalname,
             fileUrl,
-            filePath: file.path,
             fileType: file.mimetype,
             fileSize: file.size,
             uploadedAt: new Date(),

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import ToolIdGenerator from '../utils/tool-id.js';
+import { classifyToolPart } from '../utils/toolPart.util.js';
 
 const toolSchema = new mongoose.Schema({
     description: { type: String, required: true },
@@ -59,6 +60,8 @@ const toolSchema = new mongoose.Schema({
     extensionApprovedBy: { type: String },
     extensionApprovedAt: { type: Date },
     customFields: { type: Map, of: mongoose.Schema.Types.Mixed, default: {} },
+    partType: { type: String, enum: ['A', 'B', null], default: null, index: true },
+    assemblyFamily: { type: String, default: null, index: true },
     isDeleted: { type: Boolean, default: false, index: true },
     deletedAt: { type: Date, default: null },
     deletedBy: {
@@ -117,6 +120,7 @@ toolSchema.index({ currentSite: 1, isDeleted: 1, isScrapped: 1, isPrinted: 1 });
 toolSchema.index({ currentSite: 1, isDeleted: 1, isScrapped: 1, toolType: 1 });
 toolSchema.index({ toolCode: 1 });
 toolSchema.index({ currentSite: 1, toolId: 1 });
+toolSchema.index({ currentSite: 1, assemblyFamily: 1, partType: 1, isDeleted: 1, isScrapped: 1 });
 toolSchema.index({ isDeleted: 1, isScrapped: 1, nextInspectionDueDate: 1 });
 toolSchema.index({ isDeleted: 1, isScrapped: 1, status: 1 });
 toolSchema.index({ 'createdBy._id': 1, createdAt: -1 });
@@ -146,6 +150,12 @@ toolSchema.pre('save', async function (next) {
         if (match) {
             this.serialNumber = parseInt(match[0], 10);
         }
+    }
+
+    if (this.isNew || this.isModified('description') || !this.assemblyFamily) {
+        const partInfo = classifyToolPart(this.description);
+        this.partType = partInfo.partType;
+        this.assemblyFamily = partInfo.assemblyFamily;
     }
     next();
 });
